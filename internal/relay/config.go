@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
@@ -56,7 +57,28 @@ type Config struct {
 	MaxStreams      int               `json:"max_streams"`
 	RatePerSecond   float64           `json:"rate_per_second"`
 	RateBurst       float64           `json:"rate_burst"`
-	Devices         map[string]Device `json:"devices"`
+	Devices         map[string]Device `json:"devices,omitempty"`
+
+	// SQLite database with accounts, devices, tokens and panel sessions.
+	DBPath string `json:"db_path"`
+
+	// Admin panel. It listens separately from the public relay front and is
+	// served under a random secret path.
+	PanelEnabled      *bool  `json:"panel_enabled,omitempty"`
+	PanelListen       string `json:"panel_listen"`
+	PanelPath         string `json:"panel_path"`
+	PublicURL         string `json:"public_url"`
+	PanelSessionHours int    `json:"panel_session_hours"`
+	CookieSecure      *bool  `json:"cookie_secure,omitempty"`
+
+	// First-run admin account. If AdminPassword is empty, a random password is
+	// generated and printed once.
+	AdminUser     string `json:"admin_user"`
+	AdminPassword string `json:"admin_password"`
+
+	// Auto-enrollment limits.
+	AllowEnrollment   *bool `json:"allow_enrollment,omitempty"`
+	MaxDevicesPerUser int   `json:"max_devices_per_user"`
 }
 
 // LoadConfig reads, defaults and validates a relay configuration.
@@ -95,14 +117,61 @@ func (c *Config) applyDefaults() {
 	if c.RateBurst <= 0 {
 		c.RateBurst = 40
 	}
+	if c.DBPath == "" {
+		c.DBPath = "relay.db"
+	}
+	if c.PanelListen == "" {
+		c.PanelListen = "127.0.0.1:8788"
+	}
+	if c.PanelEnabled == nil {
+		enabled := true
+		c.PanelEnabled = &enabled
+	}
+	if c.AllowEnrollment == nil {
+		enabled := true
+		c.AllowEnrollment = &enabled
+	}
+	if c.AdminUser == "" {
+		c.AdminUser = "admin"
+	}
+	if c.MaxDevicesPerUser <= 0 {
+		c.MaxDevicesPerUser = 5
+	}
+	if c.PanelSessionHours <= 0 {
+		c.PanelSessionHours = 24
+	}
+	if c.CookieSecure == nil {
+		secure := strings.HasPrefix(strings.ToLower(c.PublicURL), "https://")
+		c.CookieSecure = &secure
+	}
+	if c.PanelPath != "" {
+		c.PanelPath = "/" + strings.Trim(c.PanelPath, "/")
+	}
+}
+
+// PanelEnabledValue is the effective panel switch.
+func (c Config) PanelEnabledValue() bool {
+	return c.PanelEnabled == nil || *c.PanelEnabled
+}
+
+// EnrollmentEnabled is the effective enrollment switch.
+func (c Config) EnrollmentEnabled() bool {
+	return c.AllowEnrollment == nil || *c.AllowEnrollment
+}
+
+// CookieSecureValue is the effective cookie flag.
+func (c Config) CookieSecureValue() bool {
+	return c.CookieSecure != nil && *c.CookieSecure
 }
 
 func (c Config) validate() error {
-	if len(c.Devices) == 0 {
-		return fmt.Errorf("relay: no devices configured")
-	}
 	if _, err := c.ResponseDuration(); err != nil {
 		return err
+	}
+	if c.PanelPath != "" {
+		if c.PanelPath == "/" || strings.Contains(c.PanelPath, "//") {
+			return fmt.Errorf("relay: panel_path must be a non-root path")
+		}
 	}
 	for id, dev := range c.Devices {
 		if id == "" {

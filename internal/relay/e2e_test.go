@@ -206,7 +206,7 @@ func TestRoutesAndAuth(t *testing.T) {
 		t.Fatalf("relay status: %v %d %s", err, resp.StatusCode, body)
 	}
 	if !bytes.Contains(body, []byte(`"online":true`)) ||
-		!bytes.Contains(body, []byte(`"version":"0.2.0"`)) {
+		!bytes.Contains(body, []byte(`"version":"0.3.0"`)) {
 		t.Fatalf("unexpected relay status: %s", body)
 	}
 

@@ -5,11 +5,20 @@
   "max_streams": 64,
   "rate_per_second": 20,
   "rate_burst": 40,
-  "devices": {
-    "home-pc": {
-      "agent_secret": "CHANGE_ME_AGENT_SECRET_32_BYTES_MINIMUM",
-      "access_token": "CHANGE_ME_ACCESS_TOKEN_32_BYTES_MINIMUM",
-      "services": ["lmstudio", "bridge", "plugin"]
-    }
-  }
+
+  "db_path": "relay.db",
+
+  "panel_enabled": true,
+  "panel_listen": "127.0.0.1:8788",
+  "panel_path": "",
+  "public_url": "https://lm.example.com",
+  "cookie_secure": true,
+  "panel_session_hours": 24,
+
+  "admin_user": "admin",
+  "admin_password": "",
+  "allow_enrollment": true,
+  "max_devices_per_user": 5,
+
+  "devices": {}
 }

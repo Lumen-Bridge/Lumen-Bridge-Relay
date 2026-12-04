@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
 	"github.com/coder/websocket"
+	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
 )
 
 // OpenHandler serves an incoming request stream. The agent sets it; the relay

@@ -2,6 +2,7 @@
   "relay_url": "wss://lm.example.com/_tunnel",
   "device_id": "home-pc",
   "agent_secret": "CHANGE_ME_AGENT_SECRET_32_BYTES_MINIMUM",
+  "instance_id": "CHANGE_ME_OR_DELETE_TO_GENERATE",
   "services": {
     "lmstudio": "http://127.0.0.1:1234",
     "bridge": "http://127.0.0.1:1235",

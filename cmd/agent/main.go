@@ -7,25 +7,68 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/agent"
+	"golang.org/x/term"
 )
 
 func main() {
 	configPath := flag.String("config", "agent.json", "path to the agent configuration")
 	logLevel := flag.String("log-level", "info", "log level: debug, info, warn or error")
 	printIdentity := flag.Bool("print-identity", false, "print the E2E public key and fingerprint, then exit")
+	enroll := flag.Bool("enroll", false, "create a device on the relay and write the config")
+	relayURL := flag.String("relay", "", "relay URL for -enroll, e.g. https://lm.example.com")
+	username := flag.String("username", "", "account username for -enroll")
+	password := flag.String("password", "", "account password for -enroll (prompted when empty)")
+	deviceName := flag.String("device-name", "", "device name for -enroll (hostname by default)")
+	lmstudioToken := flag.String("lmstudio-token", "", "optional LM Studio API token for account profiles")
 	flag.Parse()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: parseLevel(*logLevel),
 	}))
 
+	if *enroll {
+		pass := *password
+		if pass == "" {
+			fmt.Fprint(os.Stderr, "Пароль relay: ")
+			value, err := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(os.Stderr)
+			if err != nil {
+				logger.Error("could not read password", "error", err)
+				os.Exit(1)
+			}
+			pass = string(value)
+		}
+		ctx := context.Background()
+		cfg, err := agent.Enroll(ctx, agent.EnrollOptions{
+			RelayURL:      *relayURL,
+			Username:      strings.TrimSpace(*username),
+			Password:      pass,
+			DeviceName:    *deviceName,
+			ConfigPath:    *configPath,
+			LMStudioToken: *lmstudioToken,
+		}, logger)
+		if err != nil {
+			logger.Error("enrollment failed", "error", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Устройство %s привязано. Конфиг: %s\n", cfg.DeviceID, *configPath)
+		return
+	}
+
 	cfg, err := agent.LoadConfig(*configPath)
 	if err != nil {
 		logger.Error("configuration error", "error", err)
 		os.Exit(1)
+	}
+	if strings.TrimSpace(cfg.InstanceID) == "" {
+		cfg.InstanceID = agent.NewInstanceID()
+		if err := agent.SaveConfig(*configPath, cfg); err != nil {
+			logger.Warn("could not save instance id", "error", err)
+		}
 	}
 	runner, err := agent.New(cfg, logger)
 	if err != nil {

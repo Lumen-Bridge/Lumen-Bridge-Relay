@@ -3,17 +3,23 @@ package relay
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/tunnel"
 	"github.com/coder/websocket"
+	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/panel"
+	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
+	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
+	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/tunnel"
 )
 
 // Server is the public relay HTTP handler.
@@ -23,13 +29,54 @@ type Server struct {
 	log             *slog.Logger
 	responseTimeout time.Duration
 	started         time.Time
+	store           *store.Store
+	panel           *panel.Server
+
+	limitMu     sync.Mutex
+	loginLimits map[string]attemptWindow
+}
+
+type attemptWindow struct {
+	count int
+	until time.Time
 }
 
 // Version is reported by the status endpoint.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
-// New builds a relay. The config must already be validated.
+// New builds a relay from the legacy relay.json device list. It has no panel
+// and no SQLite database; tests and existing deployments can keep using it.
 func New(cfg Config, logger *slog.Logger) *Server {
+	return newServer(cfg, logger)
+}
+
+// NewWithStore builds a relay backed by accounts, devices and tokens in SQLite.
+func NewWithStore(cfg Config, st *store.Store, logger *slog.Logger) (*Server, error) {
+	s := newServer(cfg, logger)
+	s.store = st
+	if cfg.PanelEnabledValue() && st != nil {
+		p, err := panel.New(st, panel.Config{
+			BasePath:     cfg.PanelPath,
+			PublicURL:    cfg.PublicURL,
+			CookieSecure: cfg.CookieSecureValue(),
+			SessionTTL:   time.Duration(cfg.PanelSessionHours) * time.Hour,
+			Version:      Version,
+		}, func(deviceID string) (bool, int) {
+			sess := s.hub.get(deviceID)
+			if sess == nil {
+				return false, 0
+			}
+			return true, sess.conn.ActiveStreams()
+		}, logger)
+		if err != nil {
+			return nil, err
+		}
+		s.panel = p
+	}
+	return s, nil
+}
+
+func newServer(cfg Config, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -44,7 +91,16 @@ func New(cfg Config, logger *slog.Logger) *Server {
 		log:             logger,
 		responseTimeout: timeout,
 		started:         time.Now(),
+		loginLimits:     make(map[string]attemptWindow),
 	}
+}
+
+// PanelURL is empty when the panel is disabled.
+func (s *Server) PanelURL() string {
+	if s.panel == nil {
+		return ""
+	}
+	return s.panel.URL()
 }
 
 // Handler returns the HTTP handler so it can be mounted in tests or behind
@@ -53,11 +109,16 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/_tunnel", s.handleTunnel)
 	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/api/agent/enroll", s.handleEnroll)
+	mux.HandleFunc("/api/auth/login", s.handleLogin)
+	mux.HandleFunc("/api/auth/refresh", s.handleRefresh)
+	mux.HandleFunc("/api/auth/logout", s.handleLogout)
+	mux.HandleFunc("/api/auth/devices", s.handleDevices)
 	mux.HandleFunc("/d/{device}/{rest...}", s.handleProxy)
 	return mux
 }
 
-// Run serves until ctx is cancelled.
+// Run serves the relay, and the panel on a separate listener when enabled.
 func (s *Server) Run(ctx context.Context) error {
 	srv := &http.Server{
 		Addr:              s.cfg.Listen,
@@ -65,16 +126,31 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() { errCh <- srv.ListenAndServe() }()
 
-	s.log.Info("relay listening", "addr", s.cfg.Listen, "devices", len(s.cfg.Devices))
+	var panelSrv *http.Server
+	if s.panel != nil && s.cfg.PanelEnabledValue() {
+		panelSrv = &http.Server{
+			Addr:              s.cfg.PanelListen,
+			Handler:           s.panel.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+		go func() { errCh <- panelSrv.ListenAndServe() }()
+		s.log.Info("panel listening", "addr", s.cfg.PanelListen, "path", s.panel.BasePath(), "url", s.panel.URL())
+	}
+
+	s.log.Info("relay listening", "addr", s.cfg.Listen, "legacy_devices", len(s.cfg.Devices))
 
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
+		if panelSrv != nil {
+			_ = panelSrv.Shutdown(shutdownCtx)
+		}
 		<-errCh
 		return nil
 	case err := <-errCh:
@@ -92,14 +168,29 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 // handleTunnel authenticates and registers the agent's outbound WebSocket.
 func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.Header.Get("X-Device")
-	dev, ok := s.cfg.Devices[deviceID]
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown device"})
-		return
-	}
-	if !secureEqual(bearer(r.Header.Get("Authorization")), dev.AgentSecret) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-		return
+	secret := bearer(r.Header.Get("Authorization"))
+
+	if s.store != nil {
+		device, err := s.store.VerifyAgent(deviceID, secret)
+		if err != nil {
+			status := http.StatusUnauthorized
+			if errors.Is(err, store.ErrNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]string{"error": "unauthorized"})
+			return
+		}
+		s.applyAgentInfo(device.ID, r.Header.Get("X-Agent-Info"))
+	} else {
+		dev, ok := s.cfg.Devices[deviceID]
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown device"})
+			return
+		}
+		if !secureEqual(secret, dev.AgentSecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
 	}
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -121,6 +212,38 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	s.hub.remove(deviceID, conn)
 	conn.Close()
 	s.log.Info("agent disconnected", "device", deviceID, "error", conn.Err())
+}
+
+// applyAgentInfo stores the LAN addresses and E2E key reported by the agent.
+// The header is a base64 JSON object. Bad metadata is ignored: it is only a
+// convenience for the app, never an authorization decision.
+func (s *Server) applyAgentInfo(deviceID, header string) {
+	if s.store == nil || strings.TrimSpace(header) == "" || len(header) > 8*1024 {
+		return
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(header)
+	if err != nil {
+		raw, err = base64.StdEncoding.DecodeString(header)
+	}
+	if err != nil {
+		return
+	}
+	var info struct {
+		InstanceID string `json:"instance_id"`
+		Version    string `json:"version"`
+		Local      struct {
+			LMStudio string `json:"lmstudio"`
+			Bridge   string `json:"bridge"`
+			Plugin   string `json:"plugin"`
+		} `json:"local"`
+		E2EPublicKey string `json:"e2e_public_key"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return
+	}
+	if err := s.store.UpdateDeviceMeta(deviceID, info.Local.LMStudio, info.Local.Bridge, info.Local.Plugin, info.E2EPublicKey, info.Version, ""); err != nil {
+		s.log.Warn("agent metadata", "device", deviceID, "error", err)
+	}
 }
 
 // handleProxy authenticates the app and forwards one request to the agent.
@@ -150,16 +273,28 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		path = "/" + path
 	}
 
-	dev, ok := s.cfg.Devices[deviceID]
-	if !ok {
-		status = http.StatusNotFound
-		writeJSON(w, status, map[string]string{"error": "unknown device"})
-		return
-	}
-	if !secureEqual(r.Header.Get("X-Relay-Token"), dev.AccessToken) {
-		status = http.StatusUnauthorized
-		writeJSON(w, status, map[string]string{"error": "unauthorized"})
-		return
+	var allows func(string) bool
+	if s.store != nil {
+		device, code, message := s.authorizeStoredDevice(r, deviceID)
+		if code != 0 {
+			status = code
+			writeJSON(w, status, map[string]string{"error": message})
+			return
+		}
+		allows = func(service string) bool { return deviceAllows(device, service) }
+	} else {
+		dev, ok := s.cfg.Devices[deviceID]
+		if !ok {
+			status = http.StatusNotFound
+			writeJSON(w, status, map[string]string{"error": "unknown device"})
+			return
+		}
+		if !secureEqual(r.Header.Get("X-Relay-Token"), dev.AccessToken) {
+			status = http.StatusUnauthorized
+			writeJSON(w, status, map[string]string{"error": "unauthorized"})
+			return
+		}
+		allows = dev.allows
 	}
 
 	// The status endpoint is answered by the relay itself: it must work even
@@ -188,7 +323,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": "not found"})
 		return
 	}
-	if !dev.allows(service) {
+	if !allows(service) {
 		status = http.StatusForbidden
 		writeJSON(w, status, map[string]string{"error": "service is not exposed"})
 		return
@@ -290,6 +425,343 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		flush(w)
 	}
+}
+
+// authorizeStoredDevice verifies an app access token and the device ownership.
+func (s *Server) authorizeStoredDevice(r *http.Request, deviceID string) (*store.Device, int, string) {
+	token, user, tokenDevice, err := s.store.VerifyToken(r.Header.Get("X-Relay-Token"))
+	if err != nil {
+		return nil, http.StatusUnauthorized, "unauthorized"
+	}
+	device, err := s.store.DeviceByID(deviceID)
+	if err != nil {
+		return nil, http.StatusNotFound, "unknown device"
+	}
+	if device.Revoked() {
+		return nil, http.StatusForbidden, "device is revoked"
+	}
+	if tokenDevice != nil && tokenDevice.ID != device.ID {
+		return nil, http.StatusUnauthorized, "token belongs to another device"
+	}
+	if tokenDevice == nil && !user.IsAdmin() && device.UserID != user.ID {
+		return nil, http.StatusForbidden, "device belongs to another user"
+	}
+	_ = token
+	return device, 0, ""
+}
+
+func deviceAllows(device *store.Device, service string) bool {
+	if service == protocol.ServiceE2E || len(device.Services) == 0 {
+		return true
+	}
+	return slices.Contains(device.Services, service)
+}
+
+// ---------------------------------------------------------------- auth API
+
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type tokenResponse struct {
+	OK           bool       `json:"ok"`
+	AccessToken  string     `json:"access_token,omitempty"`
+	RefreshToken string     `json:"refresh_token,omitempty"`
+	ExpiresIn    int64      `json:"expires_in,omitempty"`
+	User         *userBrief `json:"user,omitempty"`
+	Error        string     `json:"error,omitempty"`
+}
+
+type userBrief struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
+}
+
+func (s *Server) requireStore(w http.ResponseWriter) bool {
+	if s.store == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "accounts are not configured"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	ip := clientIP(r)
+	if s.blocked(ip) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many attempts"})
+		return
+	}
+	var request loginRequest
+	if err := decodeJSON(r, &request, 32<<10); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	user, err := s.store.Authenticate(request.Username, request.Password)
+	if err != nil {
+		s.fail(ip)
+		s.store.Audit("", "auth.login.failed", request.Username, ip)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		return
+	}
+	access, _, err := s.store.CreateToken(user.ID, "", store.TokenAccess, 15*time.Minute, nil)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create token"})
+		return
+	}
+	refresh, _, err := s.store.CreateToken(user.ID, "", store.TokenRefresh, 30*24*time.Hour, nil)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create token"})
+		return
+	}
+	s.store.Audit(user.ID, "auth.login", user.Username, ip)
+	writeJSON(w, http.StatusOK, tokenResponse{
+		OK:           true,
+		AccessToken:  access,
+		RefreshToken: refresh,
+		ExpiresIn:    900,
+		User:         brief(user),
+	})
+}
+
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var request struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := decodeJSON(r, &request, 16<<10); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	access, refresh, user, err := s.store.RotateRefresh(request.RefreshToken, 15*time.Minute, 30*24*time.Hour)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid refresh token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, tokenResponse{
+		OK:           true,
+		AccessToken:  access,
+		RefreshToken: refresh,
+		ExpiresIn:    900,
+		User:         brief(user),
+	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	token := bearer(r.Header.Get("Authorization"))
+	if token == "" {
+		var request struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		_ = decodeJSON(r, &request, 16<<10)
+		token = request.RefreshToken
+	}
+	if token != "" {
+		_ = s.store.RevokeToken(token)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	token, user, _, err := s.store.VerifyToken(bearer(r.Header.Get("Authorization")))
+	if err != nil || token.Kind != store.TokenAccess {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	devices, err := s.store.ListDevices(user.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list devices"})
+		return
+	}
+	result := make([]map[string]any, 0, len(devices))
+	for _, device := range devices {
+		if device.Revoked() {
+			continue
+		}
+		online, streams := false, 0
+		if sess := s.hub.get(device.ID); sess != nil {
+			online = true
+			streams = sess.conn.ActiveStreams()
+		}
+		result = append(result, map[string]any{
+			"id":           device.ID,
+			"name":         device.Name,
+			"online":       online,
+			"streams":      streams,
+			"last_seen_at": device.LastSeenAt,
+			"local": map[string]string{
+				"lmstudio": device.LocalLMStudio,
+				"bridge":   device.LocalBridge,
+				"plugin":   device.LocalPlugin,
+			},
+			"e2e_public_key": device.E2EPublicKey,
+			"services":       device.Services,
+			"agent_version":  device.AgentVersion,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "devices": result})
+}
+
+type enrollRequest struct {
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	DeviceName string `json:"device_name"`
+	InstanceID string `json:"instance_id"`
+	Version    string `json:"agent_version"`
+	Local      struct {
+		LMStudio string `json:"lmstudio"`
+		Bridge   string `json:"bridge"`
+		Plugin   string `json:"plugin"`
+	} `json:"local"`
+	E2EPublicKey string `json:"e2e_public_key"`
+}
+
+func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !s.cfg.EnrollmentEnabled() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "enrollment is disabled"})
+		return
+	}
+	ip := clientIP(r)
+	if s.blocked(ip) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many attempts"})
+		return
+	}
+	var request enrollRequest
+	if err := decodeJSON(r, &request, 32<<10); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	user, err := s.store.Authenticate(request.Username, request.Password)
+	if err != nil {
+		s.fail(ip)
+		s.store.Audit("", "agent.enroll.failed", request.Username, ip)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		return
+	}
+	device, secret, err := s.store.CreateDevice(
+		user.ID,
+		request.DeviceName,
+		strings.TrimSpace(request.InstanceID),
+		request.Local.LMStudio,
+		request.Local.Bridge,
+		request.Local.Plugin,
+		request.E2EPublicKey,
+		request.Version,
+		strings.Join([]string{ServiceLMStudio, ServiceBridge, ServicePlugin}, ","),
+		s.cfg.MaxDevicesPerUser,
+	)
+	if err != nil {
+		if errors.Is(err, store.ErrDeviceLimit) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "device limit reached"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create device"})
+		return
+	}
+	s.store.Audit(user.ID, "agent.enroll", device.ID, ip)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"device_id":    device.ID,
+		"agent_secret": secret,
+		"relay_url":    s.tunnelURL(),
+	})
+}
+
+func (s *Server) tunnelURL() string {
+	public := strings.TrimRight(s.cfg.PublicURL, "/")
+	if public == "" {
+		return ""
+	}
+	public = strings.Replace(public, "https://", "wss://", 1)
+	public = strings.Replace(public, "http://", "ws://", 1)
+	return public + "/_tunnel"
+}
+
+func brief(user *store.User) *userBrief {
+	return &userBrief{ID: user.ID, Username: user.Username, Role: user.Role}
+}
+
+func decodeJSON(r *http.Request, target any, limit int64) error {
+	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > limit {
+		return errors.New("request body too large")
+	}
+	if len(data) == 0 {
+		return errors.New("empty request body")
+	}
+	return json.Unmarshal(data, target)
+}
+
+func clientIP(r *http.Request) string {
+	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+		return strings.TrimSpace(strings.Split(forwarded, ",")[0])
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) blocked(ip string) bool {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	window, ok := s.loginLimits[ip]
+	if !ok {
+		return false
+	}
+	if time.Now().After(window.until) {
+		delete(s.loginLimits, ip)
+		return false
+	}
+	return window.count >= 8
+}
+
+func (s *Server) fail(ip string) {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	window := s.loginLimits[ip]
+	window.count++
+	window.until = time.Now().Add(time.Minute)
+	s.loginLimits[ip] = window
 }
 
 func (s *Server) copyRequestBody(r *http.Request, stream *tunnel.Stream) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,13 +23,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/e2e"
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/tunnel"
-	"github.com/coder/websocket"
 )
 
 const maxStreams = 64
+
+// Version is reported during enrollment and in the agent metadata header.
+const Version = "0.3.0"
 
 // agentMaxBody bounds the decrypted E2E request body that the agent buffers
 // before it answers. It matches the relay's default max_body_bytes.
@@ -106,6 +110,23 @@ func New(cfg Config, logger *slog.Logger) (*Agent, error) {
 	}, nil
 }
 
+// metadataHeader describes the machine to the relay: instance id, version,
+// LAN endpoints for mixed mode and the E2E public key.
+func (a *Agent) metadataHeader() string {
+	local := LocalEndpoints(a.cfg, a.cfg.RelayURL)
+	info := map[string]any{
+		"instance_id":    a.cfg.InstanceID,
+		"version":        Version,
+		"local":          local,
+		"e2e_public_key": a.PublicKey(),
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
 // PublicKey is the base64 X25519 key the app pins for E2E.
 func (a *Agent) PublicKey() string {
 	if a.identity == nil {
@@ -169,6 +190,9 @@ func (a *Agent) session(ctx context.Context) error {
 	header := http.Header{}
 	header.Set("X-Device", a.cfg.DeviceID)
 	header.Set("Authorization", "Bearer "+a.cfg.AgentSecret)
+	if info := a.metadataHeader(); info != "" {
+		header.Set("X-Agent-Info", info)
+	}
 
 	ws, resp, err := websocket.Dial(ctx, a.cfg.RelayURL, &websocket.DialOptions{
 		HTTPHeader:      header,
@@ -245,6 +269,7 @@ func (a *Agent) handleOpen(stream *tunnel.Stream, req protocol.OpenRequest) {
 		writeAgentError(stream, status, "invalid request")
 		return
 	}
+	a.ensureServiceAuth(httpReq, req.Service)
 	addForwardHeaders(httpReq, req.Headers)
 
 	resp, err := a.client.Do(httpReq)
@@ -376,6 +401,7 @@ func (a *Agent) handleE2E(stream *tunnel.Stream) int {
 		writeE2EError(stream, session, http.StatusBadRequest, "invalid request")
 		return http.StatusBadRequest
 	}
+	a.ensureServiceAuth(httpReq, req.Service)
 	addForwardHeaders(httpReq, req.Headers)
 
 	resp, err := a.client.Do(httpReq)
@@ -437,6 +463,39 @@ func writeE2EError(stream *tunnel.Stream, session *e2e.Session, status int, mess
 	body, _ := json.Marshal(map[string]string{"error": message})
 	_ = e2e.WriteFrame(stream, session, body)
 	_ = stream.CloseWrite()
+}
+
+func (a *Agent) ensureServiceAuth(req *http.Request, service string) {
+	if req.Header.Get("Authorization") != "" {
+		return
+	}
+	var token string
+	switch service {
+	case protocol.ServiceLMStudio:
+		token = strings.TrimSpace(a.cfg.LMStudioToken)
+	case protocol.ServicePlugin, protocol.ServiceBridge:
+		token = a.pluginToken()
+	default:
+		return
+	}
+	if token == "" {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+}
+
+// pluginToken reads the lm-computer token used by both the plugin and the GPU
+// bridge. Account mode does not put this secret into the app.
+func (a *Agent) pluginToken() string {
+	path := strings.TrimSpace(a.cfg.PluginTokenFile)
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 func canonicalHeaders(headers map[string][]string) map[string][]string {
