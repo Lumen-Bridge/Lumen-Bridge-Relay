@@ -166,6 +166,7 @@ const devicesPage = `{{define "content"}}
     <thead><tr><th>Устройство</th><th>Владелец</th><th>Статус</th><th>Локальные адреса</th><th>Агент</th><th>Действия</th></tr></thead>
     <tbody>
     {{range .Devices}}
+      {{$device := .}}
       <tr>
         <td>{{.Name}}<div class="muted mono">{{.ID}}</div></td>
         <td>{{.Username}}</td>
@@ -178,6 +179,14 @@ const devicesPage = `{{define "content"}}
         <td class="muted">{{.AgentVersion}}<br>{{ts .LastSeenAt}}</td>
         <td>
           <div class="row-actions">
+            <form method="post" action="{{$.Base}}/devices/owner">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="id" value="{{.ID}}">
+              <select name="user">
+                {{range $.Users}}<option value="{{.ID}}" {{if eq .ID $device.UserID}}selected{{end}}>{{.Username}}</option>{{end}}
+              </select>
+              <button type="submit">Владелец</button>
+            </form>
             <form method="post" action="{{$.Base}}/devices/rename">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="id" value="{{.ID}}">

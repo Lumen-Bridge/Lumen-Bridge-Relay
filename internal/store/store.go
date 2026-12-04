@@ -669,6 +669,21 @@ func (s *Store) RenameDevice(id, name string) error {
 	return nil
 }
 
+// SetDeviceOwner transfers a device to another account.
+func (s *Store) SetDeviceOwner(deviceID, userID string) error {
+	if _, err := s.UserByID(userID); err != nil {
+		return err
+	}
+	result, err := s.db.Exec(`UPDATE devices SET user_id = ? WHERE id = ?`, userID, deviceID)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // RevokeDevice disables a device and all of its tokens.
 func (s *Store) RevokeDevice(id string) error {
 	tx, err := s.db.Begin()

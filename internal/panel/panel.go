@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(base+"/users/toggle", s.handleUserToggle)
 	mux.HandleFunc(base+"/devices", s.handleDevices)
 	mux.HandleFunc(base+"/devices/rotate", s.handleDeviceRotate)
+	mux.HandleFunc(base+"/devices/owner", s.handleDeviceOwner)
 	mux.HandleFunc(base+"/devices/rename", s.handleDeviceRename)
 	mux.HandleFunc(base+"/devices/revoke", s.handleDeviceRevoke)
 	mux.HandleFunc(base+"/audit", s.handleAudit)
@@ -312,12 +313,14 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	devices, _ := s.store.ListDevices("")
+	users, _ := s.store.ListUsers()
 	s.render(w, "devices", pageData{
 		Title:   "Устройства",
 		User:    user,
 		CSRF:    session.CSRF,
 		Base:    s.cfg.BasePath,
 		Version: s.cfg.Version,
+		Users:   users,
 		Devices: s.rows(devices),
 		Notice:  r.URL.Query().Get("notice"),
 		Error:   r.URL.Query().Get("error"),
@@ -347,6 +350,19 @@ func (s *Server) handleDeviceRotate(w http.ResponseWriter, r *http.Request) {
 		"agent_secret": secret,
 	}, "", "  ")
 	s.renderSecret(w, user, session, "Новый секрет устройства "+device.Name, "Скопируйте конфиг агенту. Секрет больше не будет показан:", string(config))
+}
+
+func (s *Server) handleDeviceOwner(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.SetDeviceOwner(r.FormValue("id"), r.FormValue("user")); err != nil {
+		s.redirectErr(w, r, "Не удалось изменить владельца")
+		return
+	}
+	s.store.Audit(user.ID, "device.owner", r.FormValue("id"), clientIP(r))
+	s.redirectNotice(w, r, "Владелец устройства изменён")
 }
 
 func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request) {
