@@ -434,6 +434,50 @@ func (s *Store) SetUserPassword(id, password string) error {
 
 // ---------------------------------------------------------------- devices
 
+// ReenrollDevice updates an existing device owned by userID and rotates its
+// agent secret. It is used when an agent already has a device_id from the old
+// relay.json configuration.
+func (s *Store) ReenrollDevice(userID, deviceID, name, instanceID, localLM, localBridge, localPlugin, e2eKey, agentVersion, servicesCSV string) (*Device, string, error) {
+	existing, err := s.DeviceByID(deviceID)
+	if err != nil {
+		return nil, "", err
+	}
+	if existing.UserID != userID {
+		return nil, "", ErrUnauthorized
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = existing.Name
+	}
+	secret, err := randomToken(32)
+	if err != nil {
+		return nil, "", err
+	}
+	hash := hashToken(secret)
+	_, err = s.db.Exec(
+		`UPDATE devices SET name = ?, agent_secret_hash = ?, instance_id = ?,
+		 local_lmstudio = ?, local_bridge = ?, local_plugin = ?,
+		 e2e_public_key = ?, agent_version = ?, services = ?, revoked_at = 0
+		 WHERE id = ?`,
+		name, hash, strings.TrimSpace(instanceID), localLM, localBridge,
+		localPlugin, e2eKey, agentVersion, servicesCSV, deviceID,
+	)
+	if err != nil {
+		return nil, "", err
+	}
+	existing.Name = name
+	existing.AgentSecretHash = hash
+	existing.InstanceID = strings.TrimSpace(instanceID)
+	existing.LocalLMStudio = localLM
+	existing.LocalBridge = localBridge
+	existing.LocalPlugin = localPlugin
+	existing.E2EPublicKey = e2eKey
+	existing.AgentVersion = agentVersion
+	existing.Services = splitServices(servicesCSV)
+	existing.RevokedAt = 0
+	return existing, secret, nil
+}
+
 // CreateDevice enrolls a device, or updates the one with the same instance id.
 // The agent secret is returned in plaintext exactly once.
 func (s *Store) CreateDevice(userID, name, instanceID, localLM, localBridge, localPlugin, e2eKey, agentVersion, servicesCSV string, maxDevices int) (*Device, string, error) {

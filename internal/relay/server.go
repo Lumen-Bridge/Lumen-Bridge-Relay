@@ -633,6 +633,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 type enrollRequest struct {
 	Username   string `json:"username"`
 	Password   string `json:"password"`
+	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	InstanceID string `json:"instance_id"`
 	Version    string `json:"agent_version"`
@@ -673,18 +674,42 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
-	device, secret, err := s.store.CreateDevice(
-		user.ID,
-		request.DeviceName,
-		strings.TrimSpace(request.InstanceID),
-		request.Local.LMStudio,
-		request.Local.Bridge,
-		request.Local.Plugin,
-		request.E2EPublicKey,
-		request.Version,
-		strings.Join([]string{ServiceLMStudio, ServiceBridge, ServicePlugin}, ","),
-		s.cfg.MaxDevicesPerUser,
-	)
+	services := strings.Join([]string{ServiceLMStudio, ServiceBridge, ServicePlugin}, ",")
+	var device *store.Device
+	var secret string
+	if strings.TrimSpace(request.DeviceID) != "" {
+		device, secret, err = s.store.ReenrollDevice(
+			user.ID,
+			strings.TrimSpace(request.DeviceID),
+			request.DeviceName,
+			strings.TrimSpace(request.InstanceID),
+			request.Local.LMStudio,
+			request.Local.Bridge,
+			request.Local.Plugin,
+			request.E2EPublicKey,
+			request.Version,
+			services,
+		)
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrUnauthorized) {
+			device = nil
+			secret = ""
+			err = nil
+		}
+	}
+	if device == nil {
+		device, secret, err = s.store.CreateDevice(
+			user.ID,
+			request.DeviceName,
+			strings.TrimSpace(request.InstanceID),
+			request.Local.LMStudio,
+			request.Local.Bridge,
+			request.Local.Plugin,
+			request.E2EPublicKey,
+			request.Version,
+			services,
+			s.cfg.MaxDevicesPerUser,
+		)
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrDeviceLimit) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "device limit reached"})

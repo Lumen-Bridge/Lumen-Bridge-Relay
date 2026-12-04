@@ -91,12 +91,16 @@ func Enroll(ctx context.Context, opts EnrollOptions, logger *slog.Logger) (Confi
 			if strings.TrimSpace(cfg.LMStudioToken) == "" {
 				cfg.LMStudioToken = existing.LMStudioToken
 			}
+			if strings.TrimSpace(existing.DeviceID) != "" {
+				cfg.DeviceID = strings.TrimSpace(existing.DeviceID)
+			}
 		}
 	}
 	local := LocalEndpoints(cfg, wsURL)
 	request := map[string]any{
 		"username":       opts.Username,
 		"password":       opts.Password,
+		"device_id":      cfg.DeviceID,
 		"device_name":    deviceName,
 		"instance_id":    cfg.InstanceID,
 		"agent_version":  Version,

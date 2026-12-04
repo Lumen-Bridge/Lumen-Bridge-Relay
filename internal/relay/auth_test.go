@@ -164,7 +164,7 @@ func TestAccountLoginDevicesAndProxyAuth(t *testing.T) {
 }
 
 func TestEnrollmentCreatesDevice(t *testing.T) {
-	st, server, user, _ := newStoredRelay(t)
+	st, server, user, legacyDevice := newStoredRelay(t)
 	client := &http.Client{Timeout: 10 * time.Second}
 	response, body := postJSON(t, client, server.URL+"/api/agent/enroll", map[string]any{
 		"username":      "alice",
@@ -215,6 +215,26 @@ func TestEnrollmentCreatesDevice(t *testing.T) {
 	_ = json.Unmarshal(body, &second)
 	if second.DeviceID != result.DeviceID {
 		t.Fatalf("re-enroll created a duplicate: %s vs %s", second.DeviceID, result.DeviceID)
+	}
+
+	// An agent that still has the old device_id (relay.json migration) keeps
+	// its identity and token instead of creating a new device.
+	response, body = postJSON(t, client, server.URL+"/api/agent/enroll", map[string]any{
+		"username":    "alice",
+		"password":    "alice-password-123",
+		"device_id":   legacyDevice.ID,
+		"device_name": "Legacy PC",
+		"instance_id": "legacy-instance",
+	}, "")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("legacy re-enroll = %d %s", response.StatusCode, body)
+	}
+	var legacy struct {
+		DeviceID string `json:"device_id"`
+	}
+	_ = json.Unmarshal(body, &legacy)
+	if legacy.DeviceID != legacyDevice.ID {
+		t.Fatalf("legacy device id changed: %s vs %s", legacy.DeviceID, legacyDevice.ID)
 	}
 }
 
