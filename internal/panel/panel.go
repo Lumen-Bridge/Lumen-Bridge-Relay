@@ -433,6 +433,7 @@ func (s *Server) handleDeviceDetail(w http.ResponseWriter, r *http.Request) {
 	data.Subtitle = "Карточка устройства, токены и история"
 	data.Device = ptr(s.row(*device))
 	data.DeviceUser = owner
+	data.Shares, _ = s.store.ListDeviceShares(device.ID)
 	data.Tokens = tokenRows(tokens)
 	data.Audit = audit
 	data.Owners = users
@@ -1360,6 +1361,7 @@ type pageData struct {
 	Devices           []deviceRow
 	Tokens            []tokenRow
 	Audit             []store.AuditEntry
+	Shares            []store.DeviceShare
 	Actions           []string
 	Owners            []store.User
 	Device            *deviceRow

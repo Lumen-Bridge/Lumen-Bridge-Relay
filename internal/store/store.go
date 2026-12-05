@@ -28,6 +28,7 @@ var (
 	ErrUnauthorized = errors.New("store: unauthorized")
 	ErrDisabled     = errors.New("store: user disabled")
 	ErrDeviceLimit  = errors.New("store: device limit reached")
+	ErrBound        = errors.New("store: device is bound to another user")
 )
 
 const (
@@ -82,6 +83,18 @@ type Device struct {
 }
 
 func (d Device) Revoked() bool { return d.RevokedAt > 0 }
+
+// DeviceShare grants one additional client access to a device.
+type DeviceShare struct {
+	DeviceID  string
+	UserID    string
+	Username  string
+	CreatedAt int64
+	CreatedBy string
+	RevokedAt int64
+}
+
+func (s DeviceShare) Active() bool { return s.RevokedAt == 0 }
 
 // Token is an app access token, a refresh token or a migrated legacy token.
 type Token struct {
@@ -243,6 +256,29 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS devices_instance
 			ON devices(user_id, instance_id) WHERE instance_id <> ''`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS devices_instance_global
+			ON devices(instance_id) WHERE instance_id <> ''`,
+		`CREATE TABLE IF NOT EXISTS device_shares (
+			device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			created_at INTEGER NOT NULL,
+			created_by TEXT NOT NULL DEFAULT '',
+			revoked_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (device_id, user_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS device_shares_user
+			ON device_shares(user_id, revoked_at)`,
+		`CREATE TABLE IF NOT EXISTS pairing_codes (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			code_hash TEXT NOT NULL UNIQUE,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL,
+			used_at INTEGER NOT NULL DEFAULT 0,
+			device_id TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS pairing_codes_user
+			ON pairing_codes(user_id, used_at)`,
 		`CREATE TABLE IF NOT EXISTS tokens (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -483,7 +519,15 @@ func (s *Store) ReenrollDevice(userID, deviceID, name, instanceID, localLM, loca
 		return nil, "", err
 	}
 	if existing.UserID != userID {
-		return nil, "", ErrUnauthorized
+		return nil, "", ErrBound
+	}
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID != "" {
+		if other, err := s.DeviceByInstance(instanceID); err == nil && other.ID != deviceID {
+			return nil, "", ErrBound
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, "", err
+		}
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -524,6 +568,16 @@ func (s *Store) CreateDevice(userID, name, instanceID, localLM, localBridge, loc
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "LM Studio"
+	}
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID != "" {
+		other, err := s.DeviceByInstance(instanceID)
+		if err == nil && other.UserID != userID {
+			return nil, "", ErrBound
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, "", err
+		}
 	}
 	secret, err := randomToken(32)
 	if err != nil {
@@ -616,6 +670,134 @@ func (s *Store) CreateDevice(userID, name, instanceID, localLM, localBridge, loc
 func (s *Store) deviceByInstance(userID, instanceID string) (*Device, error) {
 	row := s.db.QueryRow(deviceSelect+` WHERE user_id = ? AND instance_id = ?`, userID, instanceID)
 	return scanDevice(row)
+}
+
+// DeviceByInstance finds a device by its globally unique instance id.
+func (s *Store) DeviceByInstance(instanceID string) (*Device, error) {
+	if strings.TrimSpace(instanceID) == "" {
+		return nil, ErrNotFound
+	}
+	row := s.db.QueryRow(deviceSelect+` WHERE d.instance_id = ? ORDER BY d.created_at LIMIT 1`, instanceID)
+	return scanDevice(row)
+}
+
+// SetDeviceShares replaces the active share list of a device. Removed clients
+// keep a revoked row so the panel can show the history.
+func (s *Store) SetDeviceShares(deviceID string, userIDs []string, createdBy string) error {
+	device, err := s.DeviceByID(deviceID)
+	if err != nil {
+		return err
+	}
+	desired := make(map[string]bool, len(userIDs))
+	for _, userID := range userIDs {
+		if userID == "" || userID == device.UserID {
+			continue
+		}
+		desired[userID] = true
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := nowMs()
+	for userID := range desired {
+		if _, err := tx.Exec(
+			`INSERT INTO device_shares(device_id, user_id, created_at, created_by)
+			 VALUES(?, ?, ?, ?)
+			 ON CONFLICT(device_id, user_id) DO UPDATE SET revoked_at = 0,
+			 created_at = excluded.created_at, created_by = excluded.created_by`,
+			deviceID, userID, now, createdBy,
+		); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(`SELECT user_id FROM device_shares WHERE device_id = ? AND revoked_at = 0`, deviceID)
+	if err != nil {
+		return err
+	}
+	var remove []string
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			rows.Close()
+			return err
+		}
+		if !desired[userID] {
+			remove = append(remove, userID)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, userID := range remove {
+		if _, err := tx.Exec(`UPDATE device_shares SET revoked_at = ? WHERE device_id = ? AND user_id = ? AND revoked_at = 0`, now, deviceID, userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListDeviceShares returns all share rows, including revoked ones.
+func (s *Store) ListDeviceShares(deviceID string) ([]DeviceShare, error) {
+	rows, err := s.db.Query(
+		`SELECT ds.device_id, ds.user_id, COALESCE(u.username, ''), ds.created_at,
+		 ds.created_by, ds.revoked_at
+		 FROM device_shares ds LEFT JOIN users u ON u.id = ds.user_id
+		 WHERE ds.device_id = ? ORDER BY ds.revoked_at, u.username COLLATE NOCASE`,
+		deviceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var shares []DeviceShare
+	for rows.Next() {
+		var share DeviceShare
+		if err := rows.Scan(&share.DeviceID, &share.UserID, &share.Username, &share.CreatedAt, &share.CreatedBy, &share.RevokedAt); err != nil {
+			return nil, err
+		}
+		shares = append(shares, share)
+	}
+	return shares, rows.Err()
+}
+
+// DeviceAccess reports whether userID may use the device as owner or via an
+// active share.
+func (s *Store) DeviceAccess(device *Device, userID string) (bool, error) {
+	if device.UserID == userID {
+		return true, nil
+	}
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(1) FROM device_shares WHERE device_id = ? AND user_id = ? AND revoked_at = 0`,
+		device.ID, userID,
+	).Scan(&count)
+	return count > 0, err
+}
+
+// ListAccessibleDevices returns owned and actively shared devices.
+func (s *Store) ListAccessibleDevices(userID string) ([]Device, error) {
+	rows, err := s.db.Query(
+		deviceSelect+` WHERE d.revoked_at = 0 AND (d.user_id = ? OR EXISTS(
+			SELECT 1 FROM device_shares ds WHERE ds.device_id = d.id
+			AND ds.user_id = ? AND ds.revoked_at = 0))
+		 ORDER BY d.name COLLATE NOCASE`,
+		userID, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var devices []Device
+	for rows.Next() {
+		device, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		devices = append(devices, *device)
+	}
+	return devices, rows.Err()
 }
 
 const deviceSelect = `SELECT d.id, d.user_id, u.username, d.name, d.agent_secret_hash,
@@ -714,14 +896,25 @@ func (s *Store) SetDeviceOwner(deviceID, userID string) error {
 	if _, err := s.UserByID(userID); err != nil {
 		return err
 	}
-	result, err := s.db.Exec(`UPDATE devices SET user_id = ? WHERE id = ?`, userID, deviceID)
+	device, err := s.DeviceByID(deviceID)
 	if err != nil {
 		return err
 	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		return ErrNotFound
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	return nil
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE devices SET user_id = ? WHERE id = ?`, userID, deviceID); err != nil {
+		return err
+	}
+	if device.UserID != userID {
+		// The new owner decides who may use the server.
+		if _, err := tx.Exec(`UPDATE device_shares SET revoked_at = ? WHERE device_id = ? AND revoked_at = 0`, nowMs(), deviceID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // RevokeDevice disables a device and all of its tokens.
@@ -1011,6 +1204,85 @@ func (s *Store) DeleteRevokedDevice(id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------- pairing
+
+const pairingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+func normalizePairingCode(value string) string {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	replacer := strings.NewReplacer("-", "", " ", "", "_", "")
+	return replacer.Replace(value)
+}
+
+func randomPairingCode() (string, error) {
+	buf := make([]byte, 10)
+	random := make([]byte, 10)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	for i := range buf {
+		buf[i] = pairingAlphabet[int(random[i])%len(pairingAlphabet)]
+	}
+	return string(buf[:5]) + "-" + string(buf[5:]), nil
+}
+
+// CreatePairingCode issues a one-time code for a client. Previous unused codes
+// of the same client are invalidated.
+func (s *Store) CreatePairingCode(userID string, ttl time.Duration) (string, int64, error) {
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	code, err := randomPairingCode()
+	if err != nil {
+		return "", 0, err
+	}
+	now := nowMs()
+	expires := now + ttl.Milliseconds()
+	if _, err := s.db.Exec(`UPDATE pairing_codes SET used_at = ? WHERE user_id = ? AND used_at = 0`, now, userID); err != nil {
+		return "", 0, err
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO pairing_codes(id, user_id, code_hash, created_at, expires_at)
+		 VALUES(?, ?, ?, ?, ?)`,
+		newID("p"), userID, hashToken(normalizePairingCode(code)), now, expires,
+	)
+	if err != nil {
+		return "", 0, err
+	}
+	return code, expires, nil
+}
+
+// ConsumePairingCode validates and burns a one-time code.
+func (s *Store) ConsumePairingCode(code string) (*User, error) {
+	normalized := normalizePairingCode(code)
+	if normalized == "" {
+		return nil, ErrUnauthorized
+	}
+	var id, userID string
+	var expires, used int64
+	err := s.db.QueryRow(
+		`SELECT id, user_id, expires_at, used_at FROM pairing_codes WHERE code_hash = ?`,
+		hashToken(normalized),
+	).Scan(&id, &userID, &expires, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUnauthorized
+	}
+	if err != nil {
+		return nil, err
+	}
+	if used > 0 || expires < nowMs() {
+		return nil, ErrUnauthorized
+	}
+	res, err := s.db.Exec(`UPDATE pairing_codes SET used_at = ? WHERE id = ? AND used_at = 0`, nowMs(), id)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrUnauthorized
+	}
+	return s.UserByID(userID)
 }
 
 // ---------------------------------------------------------------- sessions

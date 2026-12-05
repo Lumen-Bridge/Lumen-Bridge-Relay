@@ -42,7 +42,7 @@ type attemptWindow struct {
 }
 
 // Version is reported by the status endpoint.
-const Version = "0.3.1"
+const Version = "0.4.0"
 
 // New builds a relay from the legacy relay.json device list. It has no panel
 // and no SQLite database; tests and existing deployments can keep using it.
@@ -113,10 +113,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/_tunnel", s.handleTunnel)
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/api/agent/enroll", s.handleEnroll)
+	mux.HandleFunc("/api/agent/shares", s.handleAgentShares)
 	mux.HandleFunc("/api/auth/login", s.handleLogin)
 	mux.HandleFunc("/api/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("/api/auth/logout", s.handleLogout)
 	mux.HandleFunc("/api/auth/devices", s.handleDevices)
+	mux.HandleFunc("/api/auth/pairing", s.handlePairing)
 	mux.HandleFunc("/d/{device}/{rest...}", s.handleProxy)
 	return mux
 }
@@ -446,8 +448,14 @@ func (s *Server) authorizeStoredDevice(r *http.Request, deviceID string) (*store
 	if tokenDevice != nil && tokenDevice.ID != device.ID {
 		return nil, http.StatusUnauthorized, "token belongs to another device"
 	}
-	if tokenDevice == nil && !user.IsAdmin() && device.UserID != user.ID {
-		return nil, http.StatusForbidden, "device belongs to another user"
+	if tokenDevice == nil && !user.IsAdmin() {
+		allowed, err := s.store.DeviceAccess(device, user.ID)
+		if err != nil {
+			return nil, http.StatusInternalServerError, "access check failed"
+		}
+		if !allowed {
+			return nil, http.StatusForbidden, "no access to this device"
+		}
 	}
 	_ = token
 	return device, 0, ""
@@ -458,6 +466,111 @@ func deviceAllows(device *store.Device, service string) bool {
 		return true
 	}
 	return slices.Contains(device.Services, service)
+}
+
+// ---------------------------------------------------------------- auth API
+
+func (s *Server) handlePairing(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	token, user, _, err := s.store.VerifyToken(bearer(r.Header.Get("Authorization")))
+	if err != nil || token.Kind != store.TokenAccess {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if user.Disabled {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "user disabled"})
+		return
+	}
+	code, expires, err := s.store.CreatePairingCode(user.ID, 10*time.Minute)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create pairing code"})
+		return
+	}
+	s.store.Audit(user.ID, "pairing.create", "", clientIP(r))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"code":       code,
+		"expires_at": expires,
+		"relay_url":  s.cfg.PublicURL,
+	})
+}
+
+type agentSharesRequest struct {
+	Clients []string `json:"clients"`
+}
+
+func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	device, err := s.store.VerifyAgent(r.Header.Get("X-Device"), bearer(r.Header.Get("Authorization")))
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	var request agentSharesRequest
+	if err := decodeJSON(r, &request, 32<<10); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(request.Clients) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many clients"})
+		return
+	}
+	ids := make([]string, 0, len(request.Clients))
+	names := make([]string, 0, len(request.Clients))
+	seen := make(map[string]bool)
+	for _, name := range request.Clients {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[strings.ToLower(name)] {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		client, err := s.store.UserByUsername(name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown client: " + name})
+			return
+		}
+		if client.ID == device.UserID {
+			continue
+		}
+		ids = append(ids, client.ID)
+		names = append(names, client.Username)
+	}
+	before, _ := s.store.ListDeviceShares(device.ID)
+	if err := s.store.SetDeviceShares(device.ID, ids, "agent"); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not update shares"})
+		return
+	}
+	after, _ := s.store.ListDeviceShares(device.ID)
+	activeBefore := map[string]bool{}
+	for _, share := range before {
+		if share.Active() {
+			activeBefore[share.UserID] = true
+		}
+	}
+	activeAfter := map[string]bool{}
+	for _, share := range after {
+		if share.Active() {
+			activeAfter[share.UserID] = true
+			if !activeBefore[share.UserID] {
+				s.store.Audit(device.UserID, "device.share.add", share.Username, clientIP(r))
+			}
+		} else if activeBefore[share.UserID] {
+			s.store.Audit(device.UserID, "device.share.revoke", share.Username, clientIP(r))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "clients": names})
 }
 
 // ---------------------------------------------------------------- auth API
@@ -599,7 +712,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	devices, err := s.store.ListDevices(user.ID)
+	devices, err := s.store.ListAccessibleDevices(user.ID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list devices"})
 		return
@@ -614,11 +727,17 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 			online = true
 			streams = sess.conn.ActiveStreams()
 		}
-		result = append(result, map[string]any{
+		access := "shared"
+		if device.UserID == user.ID {
+			access = "owner"
+		}
+		item := map[string]any{
 			"id":           device.ID,
 			"name":         device.Name,
 			"online":       online,
 			"streams":      streams,
+			"access":       access,
+			"owner":        device.Username,
 			"last_seen_at": device.LastSeenAt,
 			"local": map[string]string{
 				"lmstudio": device.LocalLMStudio,
@@ -628,19 +747,31 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 			"e2e_public_key": device.E2EPublicKey,
 			"services":       device.Services,
 			"agent_version":  device.AgentVersion,
-		})
+		}
+		if access == "owner" {
+			shares, _ := s.store.ListDeviceShares(device.ID)
+			sharedWith := make([]string, 0, len(shares))
+			for _, share := range shares {
+				if share.Active() {
+					sharedWith = append(sharedWith, share.Username)
+				}
+			}
+			item["shared_with"] = sharedWith
+		}
+		result = append(result, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "devices": result})
 }
 
 type enrollRequest struct {
-	Username   string `json:"username"`
-	Password   string `json:"password"`
-	DeviceID   string `json:"device_id"`
-	DeviceName string `json:"device_name"`
-	InstanceID string `json:"instance_id"`
-	Version    string `json:"agent_version"`
-	Local      struct {
+	PairingCode string `json:"pairing_code"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	DeviceID    string `json:"device_id"`
+	DeviceName  string `json:"device_name"`
+	InstanceID  string `json:"instance_id"`
+	Version     string `json:"agent_version"`
+	Local       struct {
 		LMStudio string `json:"lmstudio"`
 		Bridge   string `json:"bridge"`
 		Plugin   string `json:"plugin"`
@@ -670,12 +801,36 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	user, err := s.store.Authenticate(request.Username, request.Password)
-	if err != nil {
-		s.fail(ip)
-		s.store.Audit("", "agent.enroll.failed", request.Username, ip)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+	var user *store.User
+	var err error
+	if code := strings.TrimSpace(request.PairingCode); code != "" {
+		paired, err := s.store.ConsumePairingCode(code)
+		if err != nil {
+			s.fail(ip)
+			s.store.Audit("", "agent.enroll.failed", "pairing code", ip)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired pairing code"})
+			return
+		}
+		user = paired
+	} else {
+		authenticated, err := s.store.Authenticate(request.Username, request.Password)
+		if err != nil {
+			s.fail(ip)
+			s.store.Audit("", "agent.enroll.failed", request.Username, ip)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+			return
+		}
+		user = authenticated
+	}
+	if user.Disabled {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "user disabled"})
 		return
+	}
+	if strings.TrimSpace(request.DeviceID) != "" {
+		if existing, err := s.store.DeviceByID(strings.TrimSpace(request.DeviceID)); err == nil && existing.UserID != user.ID {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "device is already bound to another client"})
+			return
+		}
 	}
 	services := strings.Join([]string{ServiceLMStudio, ServiceBridge, ServicePlugin}, ",")
 	var device *store.Device
@@ -693,6 +848,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			request.Version,
 			services,
 		)
+		if errors.Is(err, store.ErrBound) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "device is already bound to another client"})
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrUnauthorized) {
 			device = nil
 			secret = ""
@@ -716,6 +875,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, store.ErrDeviceLimit) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "device limit reached"})
+			return
+		}
+		if errors.Is(err, store.ErrBound) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "server is already bound to another client"})
 			return
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create device"})

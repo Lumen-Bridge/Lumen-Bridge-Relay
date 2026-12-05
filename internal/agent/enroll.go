@@ -22,6 +22,7 @@ import (
 // EnrollOptions configures one-time device enrollment.
 type EnrollOptions struct {
 	RelayURL      string
+	PairingCode   string
 	Username      string
 	Password      string
 	DeviceName    string
@@ -48,11 +49,13 @@ func Enroll(ctx context.Context, opts EnrollOptions, logger *slog.Logger) (Confi
 	if err != nil {
 		return Config{}, err
 	}
-	if strings.TrimSpace(opts.Username) == "" {
-		return Config{}, errors.New("agent: username is required")
-	}
-	if opts.Password == "" {
-		return Config{}, errors.New("agent: password is required")
+	if strings.TrimSpace(opts.PairingCode) == "" {
+		if strings.TrimSpace(opts.Username) == "" {
+			return Config{}, errors.New("agent: username is required")
+		}
+		if opts.Password == "" {
+			return Config{}, errors.New("agent: password is required")
+		}
 	}
 	hostname, err := os.Hostname()
 	if err != nil || strings.TrimSpace(hostname) == "" {
@@ -94,10 +97,14 @@ func Enroll(ctx context.Context, opts EnrollOptions, logger *slog.Logger) (Confi
 			if strings.TrimSpace(existing.DeviceID) != "" {
 				cfg.DeviceID = strings.TrimSpace(existing.DeviceID)
 			}
+			if strings.TrimSpace(existing.SharingFile) != "" {
+				cfg.SharingFile = existing.SharingFile
+			}
 		}
 	}
 	local := LocalEndpoints(cfg, wsURL)
 	request := map[string]any{
+		"pairing_code":   strings.TrimSpace(opts.PairingCode),
 		"username":       opts.Username,
 		"password":       opts.Password,
 		"device_id":      cfg.DeviceID,

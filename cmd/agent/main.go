@@ -24,6 +24,7 @@ func main() {
 	printIdentity := flag.Bool("print-identity", false, "print the E2E public key and fingerprint, then exit")
 	enroll := flag.Bool("enroll", enrollCommand, "create a device on the relay and write the config")
 	relayURL := flag.String("relay", "", "relay URL for -enroll, e.g. https://lm.example.com")
+	pairingCode := flag.String("code", "", "one-time pairing code for -enroll")
 	username := flag.String("username", "", "account username for -enroll")
 	password := flag.String("password", "", "account password for -enroll (prompted when empty)")
 	deviceName := flag.String("device-name", "", "device name for -enroll (hostname by default)")
@@ -35,8 +36,9 @@ func main() {
 	}))
 
 	if *enroll {
+		code := strings.TrimSpace(*pairingCode)
 		pass := *password
-		if pass == "" {
+		if code == "" && pass == "" {
 			fmt.Fprint(os.Stderr, "Пароль relay: ")
 			value, err := term.ReadPassword(int(os.Stdin.Fd()))
 			fmt.Fprintln(os.Stderr)
@@ -49,6 +51,7 @@ func main() {
 		ctx := context.Background()
 		cfg, err := agent.Enroll(ctx, agent.EnrollOptions{
 			RelayURL:      *relayURL,
+			PairingCode:   code,
 			Username:      strings.TrimSpace(*username),
 			Password:      pass,
 			DeviceName:    *deviceName,

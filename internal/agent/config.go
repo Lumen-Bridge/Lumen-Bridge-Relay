@@ -42,6 +42,9 @@ type Config struct {
 	AllowShutdown bool `json:"allow_shutdown"`
 	// IdentityFile is the agent's X25519 key. It is created on first start.
 	IdentityFile string `json:"identity_file,omitempty"`
+	// SharingFile is written by the LM Computer plugin and lists client
+	// usernames allowed to use this server.
+	SharingFile string `json:"sharing_file,omitempty"`
 }
 
 var defaultServices = map[string]string{
@@ -169,6 +172,11 @@ func (c *Config) applyDefaults() {
 	if c.PluginTokenFile == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			c.PluginTokenFile = filepath.Join(home, ".config", "lm-computer", "token.txt")
+		}
+	}
+	if c.SharingFile == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			c.SharingFile = filepath.Join(home, ".config", "lm-computer", "config.json")
 		}
 	}
 	if c.Services == nil {

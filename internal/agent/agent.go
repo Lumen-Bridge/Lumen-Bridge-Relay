@@ -32,7 +32,7 @@ import (
 const maxStreams = 64
 
 // Version is reported during enrollment and in the agent metadata header.
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 // agentMaxBody bounds the decrypted E2E request body that the agent buffers
 // before it answers. It matches the relay's default max_body_bytes.
@@ -160,6 +160,7 @@ func newTransport(tlsConfig *tls.Config) *http.Transport {
 
 // Run keeps the tunnel alive until ctx is cancelled.
 func (a *Agent) Run(ctx context.Context) error {
+	go a.syncShares(ctx)
 	backoff := time.Second
 	for {
 		started := time.Now()

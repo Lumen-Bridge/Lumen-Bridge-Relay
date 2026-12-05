@@ -451,6 +451,29 @@ const devicePage = `{{define "content"}}
       {{if .E2EPublicKey}}<div class="mono" data-copy="{{.E2EPublicKey}}" title="Копировать">{{.E2EPublicKey}}</div>{{else}}<div class="empty">Ключ появится после подключения агента 0.3+.</div>{{end}}
     </div>
     <div class="card">
+      <h2>Доступ</h2>
+      <div class="kv">
+        <div class="item"><div class="label">Владелец</div><div class="value"><a href="{{$.Base}}/users/{{.UserID}}">{{.Username}}</a></div></div>
+      </div>
+      <h3>Дополнительные клиенты</h3>
+      {{if $.Shares}}
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Клиент</th><th>Добавлен</th><th>Статус</th></tr></thead>
+        <tbody>
+        {{range $.Shares}}
+          <tr>
+            <td><a href="{{$.Base}}/users/{{.UserID}}">{{.Username}}</a></td>
+            <td class="muted">{{ts .CreatedAt}}</td>
+            <td>{{if .Active}}<span class="pill ok">активен</span>{{else}}<span class="pill err">отозван {{ts .RevokedAt}}</span>{{end}}</td>
+          </tr>
+        {{end}}
+        </tbody>
+      </table>
+      </div>
+      {{else}}<div class="empty">Сервер доступен только владельцу.</div>{{end}}
+    </div>
+    <div class="card">
       <div class="section-head"><h2>Токены устройства</h2>
         {{if $.Tokens}}<form method="post" action="{{$.Base}}/devices/tokens/revoke" data-confirm="Отозвать все токены устройства?"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="danger small" type="submit">Отозвать все</button></form>{{end}}
       </div>

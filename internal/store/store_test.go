@@ -351,3 +351,105 @@ func TestAuditFiltersAndActions(t *testing.T) {
 		}
 	}
 }
+
+func TestPairingCodes(t *testing.T) {
+	st := newTestStore(t)
+	user, _, err := st.CreateUser("alice", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, expires, err := st.CreatePairingCode(user.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(code) != 11 || expires <= nowMs() {
+		t.Fatalf("bad code %q %d", code, expires)
+	}
+	got, err := st.ConsumePairingCode(strings.ToLower(code))
+	if err != nil || got.ID != user.ID {
+		t.Fatalf("consume: %v %+v", err, got)
+	}
+	if _, err := st.ConsumePairingCode(code); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("code reused: %v", err)
+	}
+	next, _, err := st.CreatePairingCode(user.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ConsumePairingCode("AAAAA-AAAAA"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("invalid code: %v", err)
+	}
+	if _, err := st.ConsumePairingCode(next); err != nil {
+		t.Fatalf("second code: %v", err)
+	}
+}
+
+func TestDeviceBindingAndSharing(t *testing.T) {
+	st := newTestStore(t)
+	alice, _, err := st.CreateUser("alice", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _, err := st.CreateUser("bob", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, _, err := st.CreateDevice(alice.ID, "Home PC", "instance-share", "", "", "", "", "0.4.0", "", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateDevice(bob.ID, "Other", "instance-share", "", "", "", "", "0.4.0", "", 5); !errors.Is(err, ErrBound) {
+		t.Fatalf("global instance conflict: %v", err)
+	}
+	owned, err := st.ListAccessibleDevices(alice.ID)
+	if err != nil || len(owned) != 1 {
+		t.Fatalf("owner list: %v %v", owned, err)
+	}
+	if shared, _ := st.ListAccessibleDevices(bob.ID); len(shared) != 0 {
+		t.Fatalf("unexpected share: %v", shared)
+	}
+	if err := st.SetDeviceShares(device.ID, []string{bob.ID}, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if shared, _ := st.ListAccessibleDevices(bob.ID); len(shared) != 1 || shared[0].ID != device.ID {
+		t.Fatalf("shared list: %v", shared)
+	}
+	ok, err := st.DeviceAccess(device, bob.ID)
+	if err != nil || !ok {
+		t.Fatalf("access: %v %v", ok, err)
+	}
+	shares, err := st.ListDeviceShares(device.ID)
+	if err != nil || len(shares) != 1 || !shares[0].Active() {
+		t.Fatalf("shares: %v %v", shares, err)
+	}
+	if err := st.SetDeviceShares(device.ID, nil, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if shared, _ := st.ListAccessibleDevices(bob.ID); len(shared) != 0 {
+		t.Fatalf("share not revoked: %v", shared)
+	}
+	shares, _ = st.ListDeviceShares(device.ID)
+	if len(shares) != 1 || shares[0].Active() {
+		t.Fatalf("revoked history missing: %v", shares)
+	}
+}
+
+func TestOwnerChangeClearsShares(t *testing.T) {
+	st := newTestStore(t)
+	alice, _, _ := st.CreateUser("alice", "password-123", RoleUser)
+	bob, _, _ := st.CreateUser("bob", "password-123", RoleUser)
+	carol, _, _ := st.CreateUser("carol", "password-123", RoleUser)
+	device, _, err := st.CreateDevice(alice.ID, "Home PC", "instance-owner", "", "", "", "", "0.4.0", "", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDeviceShares(device.ID, []string{carol.ID}, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDeviceOwner(device.ID, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if shared, _ := st.ListAccessibleDevices(carol.ID); len(shared) != 0 {
+		t.Fatalf("shares survived owner change: %v", shared)
+	}
+}
