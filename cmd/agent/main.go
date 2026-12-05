@@ -15,10 +15,14 @@ import (
 )
 
 func main() {
+	enrollCommand := len(os.Args) > 1 && os.Args[1] == "enroll"
+	if enrollCommand {
+		os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
+	}
 	configPath := flag.String("config", "agent.json", "path to the agent configuration")
 	logLevel := flag.String("log-level", "info", "log level: debug, info, warn or error")
 	printIdentity := flag.Bool("print-identity", false, "print the E2E public key and fingerprint, then exit")
-	enroll := flag.Bool("enroll", false, "create a device on the relay and write the config")
+	enroll := flag.Bool("enroll", enrollCommand, "create a device on the relay and write the config")
 	relayURL := flag.String("relay", "", "relay URL for -enroll, e.g. https://lm.example.com")
 	username := flag.String("username", "", "account username for -enroll")
 	password := flag.String("password", "", "account password for -enroll (prompted when empty)")
