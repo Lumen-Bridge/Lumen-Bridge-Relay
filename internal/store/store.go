@@ -77,6 +77,8 @@ type Device struct {
 	E2EPublicKey    string
 	AgentVersion    string
 	Services        []string
+	APIKey          string
+	PluginToken     string
 	CreatedAt       int64
 	LastSeenAt      int64
 	RevokedAt       int64
@@ -250,6 +252,8 @@ func (s *Store) migrate() error {
 			e2e_public_key TEXT NOT NULL DEFAULT '',
 			agent_version TEXT NOT NULL DEFAULT '',
 			services TEXT NOT NULL DEFAULT '',
+			api_key TEXT NOT NULL DEFAULT '',
+			plugin_token TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			last_seen_at INTEGER NOT NULL DEFAULT 0,
 			revoked_at INTEGER NOT NULL DEFAULT 0
@@ -321,6 +325,45 @@ func (s *Store) migrate() error {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("store: migrate: %w", err)
 		}
+	}
+	for _, column := range []struct{ name, ddl string }{
+		{"api_key", `ALTER TABLE devices ADD COLUMN api_key TEXT NOT NULL DEFAULT ''`},
+		{"plugin_token", `ALTER TABLE devices ADD COLUMN plugin_token TEXT NOT NULL DEFAULT ''`},
+	} {
+		if err := s.ensureColumn("devices", column.name, column.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(table, column, ddl string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, kind string
+		var notNull, primary int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.Exec(ddl); err != nil {
+		return fmt.Errorf("store: migrate %s.%s: %w", table, column, err)
 	}
 	return nil
 }
@@ -802,8 +845,8 @@ func (s *Store) ListAccessibleDevices(userID string) ([]Device, error) {
 
 const deviceSelect = `SELECT d.id, d.user_id, u.username, d.name, d.agent_secret_hash,
 	d.instance_id, d.local_lmstudio, d.local_bridge, d.local_plugin,
-	d.e2e_public_key, d.agent_version, d.services, d.created_at,
-	d.last_seen_at, d.revoked_at
+	d.e2e_public_key, d.agent_version, d.services, d.api_key, d.plugin_token,
+	d.created_at, d.last_seen_at, d.revoked_at
 	FROM devices d JOIN users u ON u.id = d.user_id`
 
 func scanDevice(row rowScanner) (*Device, error) {
@@ -813,8 +856,8 @@ func scanDevice(row rowScanner) (*Device, error) {
 		&device.ID, &device.UserID, &device.Username, &device.Name,
 		&device.AgentSecretHash, &device.InstanceID, &device.LocalLMStudio,
 		&device.LocalBridge, &device.LocalPlugin, &device.E2EPublicKey,
-		&device.AgentVersion, &services, &device.CreatedAt,
-		&device.LastSeenAt, &device.RevokedAt,
+		&device.AgentVersion, &services, &device.APIKey, &device.PluginToken,
+		&device.CreatedAt, &device.LastSeenAt, &device.RevokedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -871,6 +914,15 @@ func (s *Store) UpdateDeviceMeta(id, localLM, localBridge, localPlugin, e2eKey, 
 		 e2e_public_key = ?, agent_version = ?, services = ?, last_seen_at = ?
 		 WHERE id = ?`,
 		localLM, localBridge, localPlugin, e2eKey, agentVersion, servicesCSV, nowMs(), id,
+	)
+	return err
+}
+
+// UpdateDeviceSecrets stores owner-only tokens reported by the agent.
+func (s *Store) UpdateDeviceSecrets(id, apiKey, pluginToken string) error {
+	_, err := s.db.Exec(
+		`UPDATE devices SET api_key = ?, plugin_token = ? WHERE id = ?`,
+		strings.TrimSpace(apiKey), strings.TrimSpace(pluginToken), id,
 	)
 	return err
 }

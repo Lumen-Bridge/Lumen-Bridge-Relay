@@ -32,7 +32,7 @@ import (
 const maxStreams = 64
 
 // Version is reported during enrollment and in the agent metadata header.
-const Version = "0.4.0"
+const Version = "0.4.1"
 
 // agentMaxBody bounds the decrypted E2E request body that the agent buffers
 // before it answers. It matches the relay's default max_body_bytes.
@@ -119,6 +119,12 @@ func (a *Agent) metadataHeader() string {
 		"version":        Version,
 		"local":          local,
 		"e2e_public_key": a.PublicKey(),
+	}
+	if a.cfg.LMStudioToken != "" {
+		info["api_key"] = a.cfg.LMStudioToken
+	}
+	if token := a.pluginToken(); token != "" {
+		info["plugin_token"] = token
 	}
 	data, err := json.Marshal(info)
 	if err != nil {
@@ -486,7 +492,7 @@ func (a *Agent) ensureServiceAuth(req *http.Request, service string) {
 }
 
 // pluginToken reads the lm-computer token used by both the plugin and the GPU
-// bridge. Account mode does not put this secret into the app.
+// bridge. It is also reported to the relay for account profiles.
 func (a *Agent) pluginToken() string {
 	path := strings.TrimSpace(a.cfg.PluginTokenFile)
 	if path == "" {

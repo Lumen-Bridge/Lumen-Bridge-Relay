@@ -82,6 +82,9 @@ func TestPairingAndDeviceSharing(t *testing.T) {
 	if err := json.Unmarshal(body, &enrolled); err != nil || enrolled.DeviceID == "" || enrolled.AgentSecret == "" {
 		t.Fatalf("enroll body: %v %s", err, body)
 	}
+	if err := st.UpdateDeviceSecrets(enrolled.DeviceID, "lm-key", "plugin-token"); err != nil {
+		t.Fatal(err)
+	}
 
 	// The code is one-time.
 	response, _ = postJSON(t, client, server.URL+"/api/agent/enroll", map[string]any{
@@ -135,6 +138,9 @@ func TestPairingAndDeviceSharing(t *testing.T) {
 		list.Devices[0].Access != "shared" || list.Devices[0].Owner != "alice" {
 		t.Fatalf("shared device missing: %s", body)
 	}
+	if bytes.Contains(body, []byte("plugin-token")) || bytes.Contains(body, []byte("lm-key")) {
+		t.Fatalf("owner secrets leaked to shared client: %s", body)
+	}
 
 	setShares(nil)
 	body = getDevices(t, server.URL, bobToken)
@@ -147,8 +153,10 @@ func TestPairingAndDeviceSharing(t *testing.T) {
 
 	// Alice still owns the server.
 	body = getDevices(t, server.URL, aliceToken)
-	if !bytes.Contains(body, []byte(`"access":"owner"`)) {
-		t.Fatalf("owner access missing: %s", body)
+	if !bytes.Contains(body, []byte(`"access":"owner"`)) ||
+		!bytes.Contains(body, []byte(`"api_key":"lm-key"`)) ||
+		!bytes.Contains(body, []byte(`"plugin_token":"plugin-token"`)) {
+		t.Fatalf("owner tokens missing: %s", body)
 	}
 	_ = alice
 }

@@ -42,7 +42,7 @@ type attemptWindow struct {
 }
 
 // Version is reported by the status endpoint.
-const Version = "0.4.0"
+const Version = "0.4.1"
 
 // New builds a relay from the legacy relay.json device list. It has no panel
 // and no SQLite database; tests and existing deployments can keep using it.
@@ -242,12 +242,19 @@ func (s *Server) applyAgentInfo(deviceID, header string) {
 			Plugin   string `json:"plugin"`
 		} `json:"local"`
 		E2EPublicKey string `json:"e2e_public_key"`
+		APIKey       string `json:"api_key"`
+		PluginToken  string `json:"plugin_token"`
 	}
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return
 	}
 	if err := s.store.UpdateDeviceMeta(deviceID, info.Local.LMStudio, info.Local.Bridge, info.Local.Plugin, info.E2EPublicKey, info.Version, ""); err != nil {
 		s.log.Warn("agent metadata", "device", deviceID, "error", err)
+	}
+	if info.APIKey != "" || info.PluginToken != "" {
+		if err := s.store.UpdateDeviceSecrets(deviceID, info.APIKey, info.PluginToken); err != nil {
+			s.log.Warn("agent secrets", "device", deviceID, "error", err)
+		}
 	}
 }
 
@@ -757,6 +764,12 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			item["shared_with"] = sharedWith
+			if device.APIKey != "" {
+				item["api_key"] = device.APIKey
+			}
+			if device.PluginToken != "" {
+				item["plugin_token"] = device.PluginToken
+			}
 		}
 		result = append(result, item)
 	}
