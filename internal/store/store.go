@@ -97,6 +97,44 @@ type Token struct {
 	RevokedAt  int64
 }
 
+// TokenRow is a token with display names for the admin panel. It never
+// contains the token hash or plaintext.
+type TokenRow struct {
+	ID         string
+	UserID     string
+	Username   string
+	DeviceID   string
+	DeviceName string
+	Kind       string
+	Scopes     []string
+	CreatedAt  int64
+	ExpiresAt  int64
+	LastUsedAt int64
+	RevokedAt  int64
+}
+
+// TokenFilter selects tokens for the admin panel.
+type TokenFilter struct {
+	UserID   string
+	DeviceID string
+	Kind     string
+	State    string // active, expired or revoked
+	Query    string
+	Limit    int
+	Offset   int
+}
+
+// AuditFilter selects journal entries.
+type AuditFilter struct {
+	UserID string
+	Action string
+	Query  string
+	From   int64
+	To     int64
+	Limit  int
+	Offset int
+}
+
 // Session is a browser session for the admin panel.
 type Session struct {
 	ID         string
@@ -218,6 +256,8 @@ func (s *Store) migrate() error {
 			revoked_at INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS tokens_hash ON tokens(token_hash)`,
+		`CREATE INDEX IF NOT EXISTS tokens_user ON tokens(user_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS tokens_device ON tokens(device_id, created_at)`,
 		`CREATE TABLE IF NOT EXISTS sessions (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -864,6 +904,115 @@ func (s *Store) RevokeUserTokens(userID string) error {
 	return err
 }
 
+// RevokeDeviceTokens revokes all tokens bound to a device.
+func (s *Store) RevokeDeviceTokens(deviceID string) error {
+	_, err := s.db.Exec(`UPDATE tokens SET revoked_at = ? WHERE device_id = ? AND revoked_at = 0`, nowMs(), deviceID)
+	return err
+}
+
+// RevokeTokenByID revokes one token by its panel-visible ID.
+func (s *Store) RevokeTokenByID(id string) error {
+	res, err := s.db.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at = 0`, nowMs(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListTokens returns token metadata with display names, newest first.
+func (s *Store) ListTokens(f TokenFilter) ([]TokenRow, int, error) {
+	where := []string{"1=1"}
+	var args []any
+	if f.UserID != "" {
+		where = append(where, "t.user_id = ?")
+		args = append(args, f.UserID)
+	}
+	if f.DeviceID != "" {
+		where = append(where, "t.device_id = ?")
+		args = append(args, f.DeviceID)
+	}
+	if f.Kind != "" {
+		where = append(where, "t.kind = ?")
+		args = append(args, f.Kind)
+	}
+	if query := strings.TrimSpace(f.Query); query != "" {
+		like := "%" + query + "%"
+		where = append(where, "(t.id LIKE ? OR u.username LIKE ? OR d.name LIKE ? OR t.scopes LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+	now := nowMs()
+	switch f.State {
+	case "active":
+		where = append(where, "t.revoked_at = 0 AND (t.expires_at = 0 OR t.expires_at > ?)")
+		args = append(args, now)
+	case "expired":
+		where = append(where, "t.revoked_at = 0 AND t.expires_at > 0 AND t.expires_at <= ?")
+		args = append(args, now)
+	case "revoked":
+		where = append(where, "t.revoked_at > 0")
+	}
+	from := ` FROM tokens t
+		LEFT JOIN users u ON u.id = t.user_id
+		LEFT JOIN devices d ON d.id = t.device_id
+		WHERE ` + strings.Join(where, " AND ")
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(1)`+from, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := s.db.Query(
+		`SELECT t.id, t.user_id, COALESCE(u.username, ''), COALESCE(t.device_id, ''),
+		 COALESCE(d.name, ''), t.kind, t.scopes, t.created_at, t.expires_at,
+		 t.last_used_at, t.revoked_at`+from+`
+		 ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`,
+		append(args, limit, offset)...,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var tokens []TokenRow
+	for rows.Next() {
+		var token TokenRow
+		var scopes string
+		err := rows.Scan(
+			&token.ID, &token.UserID, &token.Username, &token.DeviceID,
+			&token.DeviceName, &token.Kind, &scopes, &token.CreatedAt,
+			&token.ExpiresAt, &token.LastUsedAt, &token.RevokedAt,
+		)
+		if err != nil {
+			return nil, 0, err
+		}
+		token.Scopes = splitServices(scopes)
+		tokens = append(tokens, token)
+	}
+	return tokens, total, rows.Err()
+}
+
+// DeleteRevokedDevice permanently removes a revoked device. Its tokens are
+// removed by the foreign key cascade.
+func (s *Store) DeleteRevokedDevice(id string) error {
+	res, err := s.db.Exec(`DELETE FROM devices WHERE id = ? AND revoked_at > 0`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------- sessions
 
 // CreateSession starts a browser session for the panel.
@@ -935,27 +1084,93 @@ func (s *Store) Audit(userID, action, target, ip string) {
 
 // ListAudit returns the newest entries first.
 func (s *Store) ListAudit(limit int) ([]AuditEntry, error) {
-	if limit <= 0 || limit > 500 {
+	entries, _, err := s.ListAuditFiltered(AuditFilter{Limit: limit})
+	return entries, err
+}
+
+// ListAuditFiltered returns matching journal entries newest first together with
+// the total number of matches.
+func (s *Store) ListAuditFiltered(f AuditFilter) ([]AuditEntry, int, error) {
+	where := []string{"1=1"}
+	var args []any
+	if f.UserID != "" {
+		where = append(where, "a.user_id = ?")
+		args = append(args, f.UserID)
+	}
+	if f.Action != "" {
+		where = append(where, "a.action = ?")
+		args = append(args, f.Action)
+	}
+	if query := strings.TrimSpace(f.Query); query != "" {
+		like := "%" + query + "%"
+		where = append(where, "(u.username LIKE ? OR a.action LIKE ? OR a.target LIKE ? OR a.ip LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+	if f.From > 0 {
+		where = append(where, "a.ts >= ?")
+		args = append(args, f.From)
+	}
+	if f.To > 0 {
+		where = append(where, "a.ts <= ?")
+		args = append(args, f.To)
+	}
+	from := ` FROM audit a LEFT JOIN users u ON u.id = a.user_id WHERE ` +
+		strings.Join(where, " AND ")
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(1)`+from, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit := f.Limit
+	if limit == 0 {
 		limit = 100
 	}
-	rows, err := s.db.Query(
-		`SELECT a.id, a.ts, a.user_id, COALESCE(u.username, ''), a.action, a.target, a.ip
-		 FROM audit a LEFT JOIN users u ON u.id = a.user_id
-		 ORDER BY a.id DESC LIMIT ?`, limit,
-	)
+	if limit > 500 && limit != -1 {
+		limit = 500
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	query := `SELECT a.id, a.ts, a.user_id, COALESCE(u.username, ''), a.action, a.target, a.ip` +
+		from + ` ORDER BY a.id DESC`
+	queryArgs := args
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		queryArgs = append(queryArgs, limit, offset)
+	}
+	rows, err := s.db.Query(query, queryArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var entries []AuditEntry
 	for rows.Next() {
 		var entry AuditEntry
 		if err := rows.Scan(&entry.ID, &entry.TS, &entry.UserID, &entry.Username, &entry.Action, &entry.Target, &entry.IP); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		entries = append(entries, entry)
 	}
-	return entries, rows.Err()
+	return entries, total, rows.Err()
+}
+
+// AuditActions lists distinct action names for filter dropdowns.
+func (s *Store) AuditActions() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT action FROM audit ORDER BY action`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var actions []string
+	for rows.Next() {
+		var action string
+		if err := rows.Scan(&action); err != nil {
+			return nil, err
+		}
+		actions = append(actions, action)
+	}
+	return actions, rows.Err()
 }
 
 // Setting returns a stored value.

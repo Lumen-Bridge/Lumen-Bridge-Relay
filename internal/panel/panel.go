@@ -1,18 +1,22 @@
 // Package panel serves the relay administration UI. It is deliberately small:
-// server-rendered HTML, no build step, embedded templates.
+// server-rendered HTML, a tiny embedded script and embedded templates.
 package panel
 
 import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,27 +24,105 @@ import (
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
 )
 
+const pageSize = 25
+
+const assetJS = `(function () {
+  const root = document.documentElement;
+  const base = root.dataset.base || '';
+
+  document.addEventListener('submit', function (event) {
+    const form = event.target.closest('form[data-confirm]');
+    if (form && !window.confirm(form.dataset.confirm)) event.preventDefault();
+  });
+
+  document.addEventListener('click', async function (event) {
+    const button = event.target.closest('[data-copy]');
+    if (!button) return;
+    event.preventDefault();
+    let text = button.dataset.copy;
+    if (text === '@self') text = (button.textContent || '').trim();
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    const label = button.dataset.copied || 'Скопировано';
+    const previous = button.textContent;
+    button.textContent = label;
+    button.classList.add('copied');
+    setTimeout(function () {
+      button.textContent = previous;
+      button.classList.remove('copied');
+    }, 1500);
+  });
+
+  const statusNodes = document.querySelectorAll('[data-status-device]');
+  if (statusNodes.length && base) {
+    setInterval(async function () {
+      try {
+        const response = await fetch(base + '/status.json', {
+          headers: { Accept: 'application/json' },
+          credentials: 'same-origin'
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        statusNodes.forEach(function (node) {
+          const device = data.devices[node.dataset.statusDevice];
+          if (!device) return;
+          node.classList.remove('ok', 'off', 'err');
+          if (device.online) {
+            node.classList.add('ok');
+            node.textContent = 'онлайн · ' + device.streams;
+          } else {
+            node.classList.add('off');
+            node.textContent = 'офлайн';
+          }
+        });
+        document.querySelectorAll('[data-stat]').forEach(function (node) {
+          if (data.stats && data.stats[node.dataset.stat] !== undefined) {
+            node.textContent = data.stats[node.dataset.stat];
+          }
+        });
+      } catch (err) {
+        /* keep the last known state */
+      }
+    }, 15000);
+  }
+})();
+`
+
 // OnlineFunc reports whether an agent is connected.
 type OnlineFunc func(deviceID string) (bool, int)
 
 // Config controls the panel listener and its secret path.
 type Config struct {
-	BasePath     string
-	PublicURL    string
-	CookieSecure bool
-	SessionTTL   time.Duration
-	Version      string
+	BasePath          string
+	PublicURL         string
+	CookieSecure      bool
+	SessionTTL        time.Duration
+	Version           string
+	DBPath            string
+	MaxDevicesPerUser int
+	EnrollmentEnabled bool
 }
 
 // Server is the panel HTTP handler.
 type Server struct {
-	store    *store.Store
-	cfg      Config
-	online   OnlineFunc
-	log      *slog.Logger
-	tmpl     map[string]*template.Template
-	loginMu  sync.Mutex
-	attempts map[string]loginAttempt
+	store     *store.Store
+	cfg       Config
+	online    OnlineFunc
+	log       *slog.Logger
+	tmpl      map[string]*template.Template
+	startedAt time.Time
+	loginMu   sync.Mutex
+	attempts  map[string]loginAttempt
 }
 
 type loginAttempt struct {
@@ -80,12 +162,13 @@ func New(st *store.Store, cfg Config, online OnlineFunc, logger *slog.Logger) (*
 		online = func(string) (bool, int) { return false, 0 }
 	}
 	s := &Server{
-		store:    st,
-		cfg:      cfg,
-		online:   online,
-		log:      logger,
-		tmpl:     templates(),
-		attempts: make(map[string]loginAttempt),
+		store:     st,
+		cfg:       cfg,
+		online:    online,
+		log:       logger,
+		tmpl:      templates(),
+		startedAt: time.Now(),
+		attempts:  make(map[string]loginAttempt),
 	}
 	s.cfg.BasePath = base
 	return s, nil
@@ -112,12 +195,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(base+"/users/create", s.handleUserCreate)
 	mux.HandleFunc(base+"/users/password", s.handleUserPassword)
 	mux.HandleFunc(base+"/users/toggle", s.handleUserToggle)
+	mux.HandleFunc(base+"/users/role", s.handleUserRole)
+	mux.HandleFunc(base+"/users/tokens/revoke", s.handleUserTokensRevoke)
+	mux.HandleFunc(base+"/users/", s.handleUserDetail)
 	mux.HandleFunc(base+"/devices", s.handleDevices)
 	mux.HandleFunc(base+"/devices/rotate", s.handleDeviceRotate)
 	mux.HandleFunc(base+"/devices/owner", s.handleDeviceOwner)
 	mux.HandleFunc(base+"/devices/rename", s.handleDeviceRename)
 	mux.HandleFunc(base+"/devices/revoke", s.handleDeviceRevoke)
+	mux.HandleFunc(base+"/devices/delete", s.handleDeviceDelete)
+	mux.HandleFunc(base+"/devices/tokens/revoke", s.handleDeviceTokensRevoke)
+	mux.HandleFunc(base+"/devices/", s.handleDeviceDetail)
+	mux.HandleFunc(base+"/tokens", s.handleTokens)
+	mux.HandleFunc(base+"/tokens/revoke", s.handleTokenRevoke)
 	mux.HandleFunc(base+"/audit", s.handleAudit)
+	mux.HandleFunc(base+"/audit.csv", s.handleAuditCSV)
+	mux.HandleFunc(base+"/settings", s.handleSettings)
+	mux.HandleFunc(base+"/status.json", s.handleStatus)
+	mux.HandleFunc(base+"/assets/app.js", s.handleAssetJS)
 	mux.HandleFunc(base+"/", s.handleDashboard)
 	mux.HandleFunc(base, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, base+"/", http.StatusFound)
@@ -134,12 +229,13 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
 
-// ---------------------------------------------------------------- pages
+// ---------------------------------------------------------------- auth
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
@@ -167,15 +263,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !user.IsAdmin() {
+		s.failed(ip)
+		s.store.Audit(user.ID, "panel.login.denied", user.Username, ip)
 		s.renderLogin(w, r.FormValue("username"), "Панель доступна только администратору.")
 		return
 	}
-	token, csrf, err := s.store.CreateSession(user.ID, s.cfg.SessionTTL)
+	token, _, err := s.store.CreateSession(user.ID, s.cfg.SessionTTL)
 	if err != nil {
 		s.renderLogin(w, "", "Не удалось создать сессию.")
 		return
 	}
-	_ = csrf
+	s.clearAttempts(ip)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "lm_relay_panel",
 		Value:    token,
@@ -190,16 +288,19 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	user, _, ok := s.requirePost(w, r)
+	if !ok {
 		return
 	}
 	if cookie, err := r.Cookie("lm_relay_panel"); err == nil {
 		_ = s.store.DeleteSession(cookie.Value)
 	}
+	s.store.Audit(user.ID, "panel.logout", user.Username, clientIP(r))
 	http.SetCookie(w, &http.Cookie{Name: "lm_relay_panel", Value: "", Path: s.cfg.BasePath, MaxAge: -1})
 	http.Redirect(w, r, s.cfg.BasePath+"/login", http.StatusFound)
 }
+
+// ---------------------------------------------------------------- pages
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	user, session, ok := s.require(w, r)
@@ -209,20 +310,20 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	users, _ := s.store.ListUsers()
 	devices, _ := s.store.ListDevices("")
 	rows := s.rows(devices)
+	_, activeTokens, _ := s.store.ListTokens(store.TokenFilter{State: "active", Limit: 1})
+	_, expiredTokens, _ := s.store.ListTokens(store.TokenFilter{State: "expired", Limit: 1})
+	now := time.Now()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
+	_, eventsToday, _ := s.store.ListAuditFiltered(store.AuditFilter{From: dayStart, Limit: 1})
 	audit, _ := s.store.ListAudit(8)
-	s.render(w, "dashboard", pageData{
-		Title:   "Обзор",
-		User:    user,
-		CSRF:    session.CSRF,
-		Base:    s.cfg.BasePath,
-		Version: s.cfg.Version,
-		Users:   users,
-		Devices: rows,
-		Audit:   audit,
-		Stats:   statsFor(rows, len(users)),
-		Notice:  r.URL.Query().Get("notice"),
-		Error:   r.URL.Query().Get("error"),
-	})
+	data := s.baseData("Обзор", "dashboard", user, session)
+	data.Subtitle = "Состояние relay, устройства и последние действия"
+	data.Devices = rows
+	data.Audit = audit
+	data.Stats = statsFor(rows, users, activeTokens, expiredTokens, eventsToday)
+	data.Alerts = s.alerts(users, rows, expiredTokens)
+	data.PanelURL = s.URL()
+	s.render(w, "dashboard", data)
 }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
@@ -231,17 +332,236 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	users, _ := s.store.ListUsers()
-	s.render(w, "users", pageData{
-		Title:   "Пользователи",
-		User:    user,
-		CSRF:    session.CSRF,
-		Base:    s.cfg.BasePath,
-		Version: s.cfg.Version,
-		Users:   users,
-		Notice:  r.URL.Query().Get("notice"),
-		Error:   r.URL.Query().Get("error"),
-	})
+	devices, _ := s.store.ListDevices("")
+	data := s.baseData("Пользователи", "users", user, session)
+	data.Subtitle = "Аккаунты, роли и доступ к relay"
+	data.Users = s.userRows(users, devices)
+	data.Notice = r.URL.Query().Get("notice")
+	data.Error = r.URL.Query().Get("error")
+	s.render(w, "users", data)
 }
+
+func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
+	user, session, ok := s.require(w, r)
+	if !ok {
+		return
+	}
+	id := pathID(r.URL.Path, s.cfg.BasePath+"/users/")
+	if id == "" {
+		s.redirect(w, r, "", "Пользователь не найден", s.cfg.BasePath+"/users")
+		return
+	}
+	target, err := s.store.UserByID(id)
+	if err != nil {
+		s.redirect(w, r, "", "Пользователь не найден", s.cfg.BasePath+"/users")
+		return
+	}
+	users, _ := s.store.ListUsers()
+	devices, _ := s.store.ListDevices(target.ID)
+	rows := s.rows(devices)
+	tokens, _, _ := s.store.ListTokens(store.TokenFilter{UserID: target.ID, Limit: 50})
+	audit, _, _ := s.store.ListAuditFiltered(store.AuditFilter{UserID: target.ID, Limit: 25})
+	data := s.baseData(target.Username, "users", user, session)
+	data.Subtitle = "Профиль пользователя и его доступ"
+	data.UserDetail = ptr(s.userRow(*target, devices))
+	data.UserDevices = rows
+	data.Tokens = tokenRows(tokens)
+	data.Audit = audit
+	data.ActiveAdmins = activeAdmins(users)
+	data.Notice = r.URL.Query().Get("notice")
+	data.Error = r.URL.Query().Get("error")
+	s.render(w, "user", data)
+}
+
+func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
+	user, session, ok := s.require(w, r)
+	if !ok {
+		return
+	}
+	users, _ := s.store.ListUsers()
+	devices, _ := s.store.ListDevices("")
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	status := r.URL.Query().Get("status")
+	owner := r.URL.Query().Get("owner")
+	rows := make([]deviceRow, 0, len(devices))
+	for _, device := range devices {
+		row := s.row(device)
+		if owner != "" && device.UserID != owner {
+			continue
+		}
+		if status != "" && status != "all" && row.Status != status {
+			continue
+		}
+		if query != "" && !matchesDevice(row, query) {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	data := s.baseData("Устройства", "devices", user, session)
+	data.Subtitle = "Компьютеры с агентом, их владельцы и локальные адреса"
+	data.Devices = rows
+	data.Owners = users
+	data.Query = query
+	data.Status = status
+	data.Owner = owner
+	data.Notice = r.URL.Query().Get("notice")
+	data.Error = r.URL.Query().Get("error")
+	s.render(w, "devices", data)
+}
+
+func (s *Server) handleDeviceDetail(w http.ResponseWriter, r *http.Request) {
+	user, session, ok := s.require(w, r)
+	if !ok {
+		return
+	}
+	id := pathID(r.URL.Path, s.cfg.BasePath+"/devices/")
+	if id == "" {
+		s.redirect(w, r, "", "Устройство не найдено", s.cfg.BasePath+"/devices")
+		return
+	}
+	device, err := s.store.DeviceByID(id)
+	if err != nil {
+		s.redirect(w, r, "", "Устройство не найдено", s.cfg.BasePath+"/devices")
+		return
+	}
+	owner, _ := s.store.UserByID(device.UserID)
+	tokens, _, _ := s.store.ListTokens(store.TokenFilter{DeviceID: device.ID, Limit: 50})
+	audit, _, _ := s.store.ListAuditFiltered(store.AuditFilter{Query: device.ID, Limit: 25})
+	users, _ := s.store.ListUsers()
+	data := s.baseData(device.Name, "devices", user, session)
+	data.Subtitle = "Карточка устройства, токены и история"
+	data.Device = ptr(s.row(*device))
+	data.DeviceUser = owner
+	data.Tokens = tokenRows(tokens)
+	data.Audit = audit
+	data.Owners = users
+	data.Notice = r.URL.Query().Get("notice")
+	data.Error = r.URL.Query().Get("error")
+	s.render(w, "device", data)
+}
+
+func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
+	user, session, ok := s.require(w, r)
+	if !ok {
+		return
+	}
+	filter := tokenFilter(r)
+	rows, total, _ := s.store.ListTokens(filter)
+	users, _ := s.store.ListUsers()
+	data := s.baseData("Токены", "tokens", user, session)
+	data.Subtitle = "Доступы приложения к relay и их состояние"
+	data.Tokens = tokenRows(rows)
+	data.Users = s.userRows(users, nil)
+	data.TokenFilter = filter
+	data.Total = total
+	data.Query = filter.Query
+	data.Kind = filter.Kind
+	data.TokenState = filter.State
+	data.Owner = filter.UserID
+	data.Notice = r.URL.Query().Get("notice")
+	data.Error = r.URL.Query().Get("error")
+	s.paginate(&data, r, total, filter.Limit, filter.Offset)
+	s.render(w, "tokens", data)
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	user, session, ok := s.require(w, r)
+	if !ok {
+		return
+	}
+	filter := auditFilter(r)
+	entries, total, _ := s.store.ListAuditFiltered(filter)
+	users, _ := s.store.ListUsers()
+	actions, _ := s.store.AuditActions()
+	data := s.baseData("Журнал", "audit", user, session)
+	data.Subtitle = "Кто и что менял в relay"
+	data.Audit = entries
+	data.Users = s.userRows(users, nil)
+	data.Actions = actions
+	data.AuditFilter = filter
+	data.Total = total
+	data.Query = filter.Query
+	data.AuditAction = filter.Action
+	data.Owner = filter.UserID
+	data.From = dateValue(filter.From)
+	data.To = dateValue(filter.To)
+	data.QueryString = r.URL.RawQuery
+	data.Notice = r.URL.Query().Get("notice")
+	data.Error = r.URL.Query().Get("error")
+	s.paginate(&data, r, total, filter.Limit, filter.Offset)
+	s.render(w, "audit", data)
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	user, session, ok := s.require(w, r)
+	if !ok {
+		return
+	}
+	users, _ := s.store.ListUsers()
+	devices, _ := s.store.ListDevices("")
+	_, activeTokens, _ := s.store.ListTokens(store.TokenFilter{State: "active", Limit: 1})
+	_, expiredTokens, _ := s.store.ListTokens(store.TokenFilter{State: "expired", Limit: 1})
+	data := s.baseData("Настройки", "settings", user, session)
+	data.Subtitle = "Параметры relay и панели"
+	data.PanelURL = s.URL()
+	data.PublicURL = s.cfg.PublicURL
+	data.DBPath = s.cfg.DBPath
+	data.DBSize = databaseSize(s.cfg.DBPath)
+	data.StartedAt = s.startedAt
+	data.Uptime = humanDuration(time.Since(s.startedAt))
+	data.MaxDevices = s.cfg.MaxDevicesPerUser
+	data.EnrollmentEnabled = s.cfg.EnrollmentEnabled
+	data.Stats = statsFor(s.rows(devices), users, activeTokens, expiredTokens, 0)
+	data.ActiveAdmins = activeAdmins(users)
+	data.Notice = r.URL.Query().Get("notice")
+	data.Error = r.URL.Query().Get("error")
+	s.render(w, "settings", data)
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.require(w, r); !ok {
+		return
+	}
+	devices, _ := s.store.ListDevices("")
+	users, _ := s.store.ListUsers()
+	type deviceStatus struct {
+		Online  bool `json:"online"`
+		Streams int  `json:"streams"`
+	}
+	payload := struct {
+		Devices map[string]deviceStatus `json:"devices"`
+		Stats   map[string]int          `json:"stats"`
+	}{
+		Devices: make(map[string]deviceStatus, len(devices)),
+		Stats:   make(map[string]int, 5),
+	}
+	var online, streams int
+	for _, device := range devices {
+		if device.Revoked() {
+			payload.Devices[device.ID] = deviceStatus{}
+			continue
+		}
+		up, active := s.online(device.ID)
+		payload.Devices[device.ID] = deviceStatus{Online: up, Streams: active}
+		if up {
+			online++
+			streams += active
+		}
+	}
+	payload.Stats["online"] = online
+	payload.Stats["streams"] = streams
+	payload.Stats["devices"] = len(devices)
+	payload.Stats["users"] = len(users)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (s *Server) handleAssetJS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	_, _ = w.Write([]byte(assetJS))
+}
+
+// ---------------------------------------------------------------- actions
 
 func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	user, session, ok := s.requirePost(w, r)
@@ -250,16 +570,15 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	created, password, err := s.store.CreateUser(r.FormValue("username"), r.FormValue("password"), r.FormValue("role"))
 	if err != nil {
-		s.redirectErr(w, r, err.Error())
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/users")
 		return
 	}
 	s.store.Audit(user.ID, "user.create", created.Username, clientIP(r))
-	_ = session
 	if r.FormValue("password") == "" {
 		s.renderSecret(w, user, session, "Пользователь "+created.Username+" создан", "Пароль показывается один раз:", password)
 		return
 	}
-	s.redirectNotice(w, r, "Пользователь "+created.Username+" создан")
+	s.redirect(w, r, "Пользователь "+created.Username+" создан", "", s.cfg.BasePath+"/users")
 }
 
 func (s *Server) handleUserPassword(w http.ResponseWriter, r *http.Request) {
@@ -272,15 +591,19 @@ func (s *Server) handleUserPassword(w http.ResponseWriter, r *http.Request) {
 		var err error
 		password, err = randomToken(12)
 		if err != nil {
-			s.redirectErr(w, r, "Не удалось создать пароль")
+			s.redirect(w, r, "", "Не удалось создать пароль", s.cfg.BasePath+"/users")
 			return
 		}
 	}
 	if err := s.store.SetUserPassword(r.FormValue("id"), password); err != nil {
-		s.redirectErr(w, r, err.Error())
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/users")
 		return
 	}
-	s.store.Audit(user.ID, "user.password", r.FormValue("id"), clientIP(r))
+	targetName := r.FormValue("id")
+	if target, err := s.store.UserByID(r.FormValue("id")); err == nil {
+		targetName = target.Username
+	}
+	s.store.Audit(user.ID, "user.password", targetName, clientIP(r))
 	s.renderSecret(w, user, session, "Новый пароль", "Пароль показывается один раз:", password)
 }
 
@@ -291,40 +614,71 @@ func (s *Server) handleUserToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := s.store.UserByID(r.FormValue("id"))
 	if err != nil {
-		s.redirectErr(w, r, "Пользователь не найден")
+		s.redirect(w, r, "", "Пользователь не найден", s.cfg.BasePath+"/users")
 		return
 	}
 	disabled := r.FormValue("disabled") == "1"
 	if target.ID == user.ID && disabled {
-		s.redirectErr(w, r, "Нельзя отключить свой аккаунт")
+		s.redirect(w, r, "", "Нельзя отключить свой аккаунт", s.cfg.BasePath+"/users/"+target.ID)
 		return
 	}
 	if err := s.store.SetUserDisabled(target.ID, disabled); err != nil {
-		s.redirectErr(w, r, err.Error())
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/users/"+target.ID)
 		return
 	}
-	s.store.Audit(user.ID, "user.toggle", target.Username, clientIP(r))
-	s.redirectNotice(w, r, "Пользователь обновлён")
+	action := "user.enable"
+	if disabled {
+		action = "user.disable"
+	}
+	s.store.Audit(user.ID, action, target.Username, clientIP(r))
+	s.redirect(w, r, "Пользователь обновлён", "", s.cfg.BasePath+"/users/"+target.ID)
 }
 
-func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
-	user, session, ok := s.require(w, r)
+func (s *Server) handleUserRole(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
 	if !ok {
 		return
 	}
-	devices, _ := s.store.ListDevices("")
+	target, err := s.store.UserByID(r.FormValue("id"))
+	if err != nil {
+		s.redirect(w, r, "", "Пользователь не найден", s.cfg.BasePath+"/users")
+		return
+	}
+	role := r.FormValue("role")
+	if role != store.RoleAdmin && role != store.RoleUser {
+		s.redirect(w, r, "", "Неизвестная роль", s.cfg.BasePath+"/users/"+target.ID)
+		return
+	}
 	users, _ := s.store.ListUsers()
-	s.render(w, "devices", pageData{
-		Title:   "Устройства",
-		User:    user,
-		CSRF:    session.CSRF,
-		Base:    s.cfg.BasePath,
-		Version: s.cfg.Version,
-		Users:   users,
-		Devices: s.rows(devices),
-		Notice:  r.URL.Query().Get("notice"),
-		Error:   r.URL.Query().Get("error"),
-	})
+	if target.IsAdmin() && role == store.RoleUser && activeAdmins(users) <= 1 {
+		s.redirect(w, r, "", "Нельзя снять роль с последнего администратора", s.cfg.BasePath+"/users/"+target.ID)
+		return
+	}
+	if err := s.store.SetUserRole(target.ID, role); err != nil {
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/users/"+target.ID)
+		return
+	}
+	s.store.Audit(user.ID, "user.role", target.Username+" → "+role, clientIP(r))
+	s.redirect(w, r, "Роль обновлена", "", s.cfg.BasePath+"/users/"+target.ID)
+}
+
+func (s *Server) handleUserTokensRevoke(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
+	if !ok {
+		return
+	}
+	id := r.FormValue("id")
+	target, err := s.store.UserByID(id)
+	if err != nil {
+		s.redirect(w, r, "", "Пользователь не найден", s.cfg.BasePath+"/users")
+		return
+	}
+	if err := s.store.RevokeUserTokens(id); err != nil {
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/users/"+id)
+		return
+	}
+	s.store.Audit(user.ID, "user.tokens.revoke", target.Username, clientIP(r))
+	s.redirect(w, r, "Токены пользователя отозваны", "", s.cfg.BasePath+"/users/"+id)
 }
 
 func (s *Server) handleDeviceRotate(w http.ResponseWriter, r *http.Request) {
@@ -335,12 +689,12 @@ func (s *Server) handleDeviceRotate(w http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")
 	device, err := s.store.DeviceByID(id)
 	if err != nil {
-		s.redirectErr(w, r, "Устройство не найдено")
+		s.redirect(w, r, "", "Устройство не найдено", s.cfg.BasePath+"/devices")
 		return
 	}
 	secret, err := s.store.RotateAgentSecret(id)
 	if err != nil {
-		s.redirectErr(w, r, err.Error())
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/devices/"+id)
 		return
 	}
 	s.store.Audit(user.ID, "device.rotate", id, clientIP(r))
@@ -357,12 +711,13 @@ func (s *Server) handleDeviceOwner(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.SetDeviceOwner(r.FormValue("id"), r.FormValue("user")); err != nil {
-		s.redirectErr(w, r, "Не удалось изменить владельца")
+	id := r.FormValue("id")
+	if err := s.store.SetDeviceOwner(id, r.FormValue("user")); err != nil {
+		s.redirect(w, r, "", "Не удалось изменить владельца", s.cfg.BasePath+"/devices/"+id)
 		return
 	}
-	s.store.Audit(user.ID, "device.owner", r.FormValue("id"), clientIP(r))
-	s.redirectNotice(w, r, "Владелец устройства изменён")
+	s.store.Audit(user.ID, "device.owner", id, clientIP(r))
+	s.redirect(w, r, "Владелец устройства изменён", "", s.cfg.BasePath+"/devices/"+id)
 }
 
 func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request) {
@@ -370,12 +725,13 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.RenameDevice(r.FormValue("id"), r.FormValue("name")); err != nil {
-		s.redirectErr(w, r, err.Error())
+	id := r.FormValue("id")
+	if err := s.store.RenameDevice(id, r.FormValue("name")); err != nil {
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/devices/"+id)
 		return
 	}
-	s.store.Audit(user.ID, "device.rename", r.FormValue("id"), clientIP(r))
-	s.redirectNotice(w, r, "Устройство переименовано")
+	s.store.Audit(user.ID, "device.rename", id, clientIP(r))
+	s.redirect(w, r, "Устройство переименовано", "", s.cfg.BasePath+"/devices/"+id)
 }
 
 func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
@@ -383,28 +739,84 @@ func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.RevokeDevice(r.FormValue("id")); err != nil {
-		s.redirectErr(w, r, err.Error())
+	id := r.FormValue("id")
+	if err := s.store.RevokeDevice(id); err != nil {
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/devices/"+id)
 		return
 	}
-	s.store.Audit(user.ID, "device.revoke", r.FormValue("id"), clientIP(r))
-	s.redirectNotice(w, r, "Устройство отозвано")
+	s.store.Audit(user.ID, "device.revoke", id, clientIP(r))
+	s.redirect(w, r, "Устройство отозвано", "", s.cfg.BasePath+"/devices/"+id)
 }
 
-func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
-	user, session, ok := s.require(w, r)
+func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
 	if !ok {
 		return
 	}
-	entries, _ := s.store.ListAudit(200)
-	s.render(w, "audit", pageData{
-		Title:   "Журнал",
-		User:    user,
-		CSRF:    session.CSRF,
-		Base:    s.cfg.BasePath,
-		Version: s.cfg.Version,
-		Audit:   entries,
-	})
+	id := r.FormValue("id")
+	if err := s.store.DeleteRevokedDevice(id); err != nil {
+		s.redirect(w, r, "", "Удалить можно только отозванное устройство", s.cfg.BasePath+"/devices/"+id)
+		return
+	}
+	s.store.Audit(user.ID, "device.delete", id, clientIP(r))
+	s.redirect(w, r, "Устройство удалено", "", s.cfg.BasePath+"/devices")
+}
+
+func (s *Server) handleDeviceTokensRevoke(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
+	if !ok {
+		return
+	}
+	id := r.FormValue("id")
+	if err := s.store.RevokeDeviceTokens(id); err != nil {
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/devices/"+id)
+		return
+	}
+	s.store.Audit(user.ID, "device.tokens.revoke", id, clientIP(r))
+	s.redirect(w, r, "Токены устройства отозваны", "", s.cfg.BasePath+"/devices/"+id)
+}
+
+func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
+	if !ok {
+		return
+	}
+	id := r.FormValue("id")
+	if err := s.store.RevokeTokenByID(id); err != nil {
+		s.redirect(w, r, "", "Токен не найден или уже отозван", s.cfg.BasePath+"/tokens")
+		return
+	}
+	s.store.Audit(user.ID, "token.revoke", id, clientIP(r))
+	s.redirect(w, r, "Токен отозван", "", s.cfg.BasePath+"/tokens")
+}
+
+func (s *Server) handleAuditCSV(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.require(w, r); !ok {
+		return
+	}
+	filter := auditFilter(r)
+	filter.Limit = -1
+	filter.Offset = 0
+	entries, _, err := s.store.ListAuditFiltered(filter)
+	if err != nil {
+		http.Error(w, "failed to export audit", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="lm-relay-audit.csv"`)
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+	writer := csv.NewWriter(w)
+	_ = writer.Write([]string{"time", "user", "action", "target", "ip"})
+	for _, entry := range entries {
+		_ = writer.Write([]string{
+			time.UnixMilli(entry.TS).Format("2006-01-02 15:04:05"),
+			entry.Username,
+			entry.Action,
+			entry.Target,
+			entry.IP,
+		})
+	}
+	writer.Flush()
 }
 
 // ---------------------------------------------------------------- helpers
@@ -440,44 +852,125 @@ func (s *Server) requirePost(w http.ResponseWriter, r *http.Request) (*store.Use
 	return user, session, true
 }
 
+func (s *Server) row(device store.Device) deviceRow {
+	online, streams := s.online(device.ID)
+	status := "offline"
+	if device.Revoked() {
+		status = "revoked"
+		online = false
+		streams = 0
+	} else if online {
+		status = "online"
+	}
+	return deviceRow{Device: device, Online: online, Streams: streams, Status: status}
+}
+
 func (s *Server) rows(devices []store.Device) []deviceRow {
 	out := make([]deviceRow, 0, len(devices))
 	for _, device := range devices {
-		online, streams := s.online(device.ID)
-		out = append(out, deviceRow{Device: device, Online: online, Streams: streams})
+		out = append(out, s.row(device))
 	}
 	return out
 }
 
-func (s *Server) redirectNotice(w http.ResponseWriter, r *http.Request, notice string) {
-	http.Redirect(w, r, s.cfg.BasePath+"/?notice="+url.QueryEscape(notice), http.StatusFound)
-}
-
-func (s *Server) redirectErr(w http.ResponseWriter, r *http.Request, message string) {
-	http.Redirect(w, r, s.cfg.BasePath+"/?error="+url.QueryEscape(message), http.StatusFound)
-}
-
-func (s *Server) blocked(ip string) bool {
-	s.loginMu.Lock()
-	defer s.loginMu.Unlock()
-	attempt, ok := s.attempts[ip]
-	if !ok {
-		return false
+func (s *Server) userRow(user store.User, devices []store.Device) userRow {
+	row := userRow{User: user}
+	for _, device := range devices {
+		if device.UserID != user.ID {
+			continue
+		}
+		row.Devices++
+		if !device.Revoked() {
+			if online, _ := s.online(device.ID); online {
+				row.Online++
+			}
+		}
 	}
-	if time.Now().After(attempt.until) {
-		delete(s.attempts, ip)
-		return false
-	}
-	return attempt.count >= 8
+	_, row.Tokens, _ = s.store.ListTokens(store.TokenFilter{UserID: user.ID, State: "active", Limit: 1})
+	return row
 }
 
-func (s *Server) failed(ip string) {
-	s.loginMu.Lock()
-	defer s.loginMu.Unlock()
-	attempt := s.attempts[ip]
-	attempt.count++
-	attempt.until = time.Now().Add(time.Minute)
-	s.attempts[ip] = attempt
+func (s *Server) userRows(users []store.User, devices []store.Device) []userRow {
+	out := make([]userRow, 0, len(users))
+	for _, user := range users {
+		out = append(out, s.userRow(user, devices))
+	}
+	return out
+}
+
+func (s *Server) baseData(title, section string, user *store.User, session *store.Session) pageData {
+	return pageData{
+		Title:   title,
+		Section: section,
+		User:    user,
+		CSRF:    session.CSRF,
+		Base:    s.cfg.BasePath,
+		Version: s.cfg.Version,
+	}
+}
+
+func (s *Server) paginate(data *pageData, r *http.Request, total, limit, offset int) {
+	if limit <= 0 {
+		limit = pageSize
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	data.Total = total
+	if offset > 0 {
+		previous := offset - limit
+		if previous < 0 {
+			previous = 0
+		}
+		data.PrevHref = pageHref(r, previous, limit)
+	}
+	if offset+limit < total {
+		data.NextHref = pageHref(r, offset+limit, limit)
+	}
+}
+
+func (s *Server) alerts(users []store.User, devices []deviceRow, expiredTokens int) []alert {
+	var out []alert
+	revoked := 0
+	missingKey := 0
+	for _, device := range devices {
+		if device.Revoked() {
+			revoked++
+		} else if device.E2EPublicKey == "" {
+			missingKey++
+		}
+	}
+	disabled := 0
+	for _, user := range users {
+		if user.Disabled {
+			disabled++
+		}
+	}
+	if revoked > 0 {
+		out = append(out, alert{
+			Text: fmt.Sprintf("Отозванных устройств: %d — их можно удалить.", revoked),
+			Href: s.cfg.BasePath + "/devices?status=revoked",
+		})
+	}
+	if expiredTokens > 0 {
+		out = append(out, alert{
+			Text: fmt.Sprintf("Истёкших токенов: %d — отзовите или выпустите новые.", expiredTokens),
+			Href: s.cfg.BasePath + "/tokens?state=expired",
+		})
+	}
+	if missingKey > 0 {
+		out = append(out, alert{
+			Text: fmt.Sprintf("Без E2E-ключа: %d — агент подключится и передаст ключ.", missingKey),
+			Href: s.cfg.BasePath + "/devices",
+		})
+	}
+	if disabled > 0 {
+		out = append(out, alert{
+			Text: fmt.Sprintf("Выключенных пользователей: %d.", disabled),
+			Href: s.cfg.BasePath + "/users",
+		})
+	}
+	return out
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
@@ -502,22 +995,249 @@ func (s *Server) renderLogin(w http.ResponseWriter, username, message string) {
 	}
 	_ = tmpl.Execute(w, loginData{
 		Base:     s.cfg.BasePath,
+		Version:  s.cfg.Version,
 		Username: username,
 		Error:    message,
 	})
 }
 
 func (s *Server) renderSecret(w http.ResponseWriter, user *store.User, session *store.Session, title, hint, secret string) {
-	s.render(w, "secret", pageData{
-		Title:       "Секрет",
-		User:        user,
-		CSRF:        session.CSRF,
-		Base:        s.cfg.BasePath,
-		Version:     s.cfg.Version,
-		Secret:      secret,
-		SecretTitle: title,
-		SecretHint:  hint,
-	})
+	data := s.baseData("Секрет", "settings", user, session)
+	data.Secret = secret
+	data.SecretTitle = title
+	data.SecretHint = hint
+	s.render(w, "secret", data)
+}
+
+func (s *Server) redirect(w http.ResponseWriter, r *http.Request, notice, errMsg, fallback string) {
+	target := s.safeBack(r, fallback)
+	value := notice
+	key := "notice"
+	if errMsg != "" {
+		value = errMsg
+		key = "error"
+	}
+	query := url.Values{}
+	if value != "" {
+		query.Set(key, value)
+	}
+	if encoded := query.Encode(); encoded != "" {
+		target += "?" + encoded
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func (s *Server) safeBack(r *http.Request, fallback string) string {
+	back := strings.TrimSpace(r.FormValue("back"))
+	if back == "" || !strings.HasPrefix(back, s.cfg.BasePath+"/") ||
+		strings.HasPrefix(back, "//") || strings.Contains(back, "://") {
+		return fallback
+	}
+	return back
+}
+
+func (s *Server) blocked(ip string) bool {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	attempt, ok := s.attempts[ip]
+	if !ok {
+		return false
+	}
+	if time.Now().After(attempt.until) {
+		delete(s.attempts, ip)
+		return false
+	}
+	return attempt.count >= 8
+}
+
+func (s *Server) failed(ip string) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	now := time.Now()
+	for key, attempt := range s.attempts {
+		if now.After(attempt.until) {
+			delete(s.attempts, key)
+		}
+	}
+	if len(s.attempts) > 10000 {
+		s.attempts = make(map[string]loginAttempt)
+	}
+	attempt := s.attempts[ip]
+	attempt.count++
+	attempt.until = now.Add(time.Minute)
+	s.attempts[ip] = attempt
+}
+
+func (s *Server) clearAttempts(ip string) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	delete(s.attempts, ip)
+}
+
+func tokenFilter(r *http.Request) store.TokenFilter {
+	limit, offset := paginationParams(r)
+	filter := store.TokenFilter{
+		UserID: strings.TrimSpace(r.URL.Query().Get("user")),
+		Kind:   strings.TrimSpace(r.URL.Query().Get("kind")),
+		State:  strings.TrimSpace(r.URL.Query().Get("state")),
+		Query:  strings.TrimSpace(r.URL.Query().Get("q")),
+		Limit:  limit,
+		Offset: offset,
+	}
+	return filter
+}
+
+func auditFilter(r *http.Request) store.AuditFilter {
+	limit, offset := paginationParams(r)
+	query := r.URL.Query()
+	from, _ := parseDate(query.Get("from"))
+	to, _ := parseDate(query.Get("to"))
+	if to > 0 {
+		to += 24*time.Hour.Milliseconds() - 1
+	}
+	return store.AuditFilter{
+		UserID: strings.TrimSpace(query.Get("user")),
+		Action: strings.TrimSpace(query.Get("action")),
+		Query:  strings.TrimSpace(query.Get("q")),
+		From:   from,
+		To:     to,
+		Limit:  limit,
+		Offset: offset,
+	}
+}
+
+func paginationParams(r *http.Request) (int, int) {
+	page := 1
+	if raw := r.URL.Query().Get("page"); raw != "" {
+		if value, err := strconv.Atoi(raw); err == nil && value > 0 {
+			page = value
+		}
+	}
+	return pageSize, (page - 1) * pageSize
+}
+
+func pageHref(r *http.Request, offset, limit int) string {
+	page := offset/limit + 1
+	query := r.URL.Query()
+	query.Set("page", strconv.Itoa(page))
+	return "?" + query.Encode()
+}
+
+func parseDate(value string) (int64, error) {
+	if strings.TrimSpace(value) == "" {
+		return 0, nil
+	}
+	parsed, err := time.ParseInLocation("2006-01-02", value, time.Local)
+	if err != nil {
+		return 0, err
+	}
+	return parsed.UnixMilli(), nil
+}
+
+func dateValue(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).Format("2006-01-02")
+}
+
+func pathID(path, prefix string) string {
+	if !strings.HasPrefix(path, prefix) {
+		return ""
+	}
+	id := strings.Trim(strings.TrimPrefix(path, prefix), "/")
+	if id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	if decoded, err := url.PathUnescape(id); err == nil {
+		id = decoded
+	}
+	return id
+}
+
+func matchesDevice(row deviceRow, query string) bool {
+	value := strings.ToLower(query)
+	fields := []string{
+		row.ID, row.Name, row.Username, row.LocalLMStudio, row.LocalBridge,
+		row.LocalPlugin, row.AgentVersion, row.InstanceID,
+	}
+	for _, field := range fields {
+		if strings.Contains(strings.ToLower(field), value) {
+			return true
+		}
+	}
+	return false
+}
+
+func activeAdmins(users []store.User) int {
+	count := 0
+	for _, user := range users {
+		if user.IsAdmin() && !user.Disabled {
+			count++
+		}
+	}
+	return count
+}
+
+func tokenRows(tokens []store.TokenRow) []tokenRow {
+	now := time.Now().UnixMilli()
+	out := make([]tokenRow, 0, len(tokens))
+	for _, token := range tokens {
+		status := "active"
+		if token.RevokedAt > 0 {
+			status = "revoked"
+		} else if token.ExpiresAt > 0 && token.ExpiresAt <= now {
+			status = "expired"
+		}
+		out = append(out, tokenRow{TokenRow: token, Status: status})
+	}
+	return out
+}
+
+func humanDuration(d time.Duration) string {
+	if d < time.Minute {
+		return "меньше минуты"
+	}
+	days := int(d.Hours()) / 24
+	hours := int(d.Hours()) % 24
+	minutes := int(d.Minutes()) % 60
+	var parts []string
+	if days > 0 {
+		parts = append(parts, fmt.Sprintf("%d д", days))
+	}
+	if hours > 0 {
+		parts = append(parts, fmt.Sprintf("%d ч", hours))
+	}
+	if minutes > 0 && days == 0 {
+		parts = append(parts, fmt.Sprintf("%d мин", minutes))
+	}
+	return strings.Join(parts, " ")
+}
+
+func databaseSize(path string) int64 {
+	if strings.TrimSpace(path) == "" {
+		return 0
+	}
+	var total int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if info, err := os.Stat(path + suffix); err == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func humanSize(size int64) string {
+	const unit = 1024
+	if size < unit {
+		return fmt.Sprintf("%d Б", size)
+	}
+	div, exp := int64(unit), 0
+	for n := size / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cБ", float64(size)/float64(div), "КМГТ"[exp])
 }
 
 func normalizePath(value string) string {
@@ -537,57 +1257,145 @@ func randomToken(n int) (string, error) {
 }
 
 func clientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		return strings.TrimSpace(strings.Split(forwarded, ",")[0])
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	// Only trust forwarding headers from the local nginx. A directly exposed
+	// panel must not let clients spoof their address in the journal.
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			if first := strings.TrimSpace(strings.Split(forwarded, ",")[0]); first != "" {
+				return first
+			}
+		}
 	}
 	return host
 }
 
-func statsFor(devices []deviceRow, users int) statsData {
-	var online int
+func ptr[T any](value T) *T { return &value }
+
+func statsFor(devices []deviceRow, users []store.User, tokens, expired, events int) statsData {
+	var online, streams, revoked int
 	for _, device := range devices {
+		if device.Status == "revoked" {
+			revoked++
+		}
 		if device.Online {
 			online++
+			streams += device.Streams
 		}
 	}
-	return statsData{Users: users, Devices: len(devices), Online: online}
+	disabled := 0
+	for _, user := range users {
+		if user.Disabled {
+			disabled++
+		}
+	}
+	return statsData{
+		Users:       len(users),
+		Devices:     len(devices),
+		Online:      online,
+		Streams:     streams,
+		Tokens:      tokens,
+		Expired:     expired,
+		Revoked:     revoked,
+		Disabled:    disabled,
+		EventsToday: events,
+	}
 }
 
 type statsData struct {
-	Users   int
-	Devices int
-	Online  int
+	Users       int
+	Devices     int
+	Online      int
+	Streams     int
+	Tokens      int
+	Expired     int
+	Revoked     int
+	Disabled    int
+	EventsToday int
 }
 
 type deviceRow struct {
 	store.Device
 	Online  bool
 	Streams int
+	Status  string
+}
+
+type userRow struct {
+	store.User
+	Devices int
+	Online  int
+	Tokens  int
+}
+
+type tokenRow struct {
+	store.TokenRow
+	Status string
+}
+
+type alert struct {
+	Text string
+	Href string
 }
 
 type pageData struct {
-	Title       string
-	User        *store.User
-	CSRF        string
-	Base        string
-	Version     string
-	Notice      string
-	Error       string
-	Users       []store.User
-	Devices     []deviceRow
-	Audit       []store.AuditEntry
-	Stats       statsData
-	Secret      string
-	SecretTitle string
-	SecretHint  string
+	Title    string
+	Section  string
+	Subtitle string
+	Base     string
+	Version  string
+	User     *store.User
+	CSRF     string
+	Notice   string
+	Error    string
+
+	Stats  statsData
+	Alerts []alert
+
+	Users             []userRow
+	Devices           []deviceRow
+	Tokens            []tokenRow
+	Audit             []store.AuditEntry
+	Actions           []string
+	Owners            []store.User
+	Device            *deviceRow
+	DeviceUser        *store.User
+	UserDetail        *userRow
+	UserDevices       []deviceRow
+	ActiveAdmins      int
+	TokenFilter       store.TokenFilter
+	AuditFilter       store.AuditFilter
+	Query             string
+	Status            string
+	Owner             string
+	Kind              string
+	TokenState        string
+	AuditAction       string
+	From              string
+	To                string
+	Total             int
+	QueryString       string
+	PrevHref          string
+	NextHref          string
+	PanelURL          string
+	PublicURL         string
+	DBPath            string
+	DBSize            int64
+	StartedAt         time.Time
+	Uptime            string
+	MaxDevices        int
+	EnrollmentEnabled bool
+	Secret            string
+	SecretTitle       string
+	SecretHint        string
 }
 
 type loginData struct {
 	Base     string
+	Version  string
 	Username string
 	Error    string
 }

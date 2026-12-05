@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -206,5 +207,147 @@ func TestImportLegacyDevices(t *testing.T) {
 	}
 	if _, _, linked, err := st.VerifyToken("access-token-0123456789"); err != nil || linked.ID != "home-pc" {
 		t.Fatalf("imported access token: %v", err)
+	}
+}
+
+func TestTokenListingFiltersAndRevocation(t *testing.T) {
+	st := newTestStore(t)
+	user, _, err := st.CreateUser("alice", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, _, err := st.CreateDevice(user.ID, "Home PC", "instance-1", "", "", "", "", "0.3.1", "", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, access, err := st.CreateToken(user.ID, device.ID, TokenAccess, time.Hour, []string{"chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshValue, refresh, err := st.CreateToken(user.ID, device.ID, TokenRefresh, 24*time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, expired, err := st.CreateToken(user.ID, device.ID, TokenAccess, time.Millisecond, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedValue, revoked, err := st.CreateToken(user.ID, device.ID, TokenAccess, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeToken(revokedValue); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+
+	all, total, err := st.ListTokens(TokenFilter{})
+	if err != nil || total != 4 || len(all) != 4 {
+		t.Fatalf("all tokens: total=%d len=%d err=%v", total, len(all), err)
+	}
+	if all[0].Username != "alice" || all[0].DeviceName != "Home PC" {
+		t.Fatalf("missing display names: %+v", all[0])
+	}
+
+	active, total, err := st.ListTokens(TokenFilter{State: "active"})
+	if err != nil || total != 2 {
+		t.Fatalf("active tokens: total=%d err=%v", total, err)
+	}
+	_ = active
+	if _, total, _ := st.ListTokens(TokenFilter{State: "expired"}); total != 1 {
+		t.Fatalf("expired tokens: total=%d", total)
+	}
+	if _, total, _ := st.ListTokens(TokenFilter{State: "revoked"}); total != 1 {
+		t.Fatalf("revoked tokens: total=%d", total)
+	}
+	if _, total, _ := st.ListTokens(TokenFilter{Kind: TokenRefresh}); total != 1 {
+		t.Fatalf("refresh tokens: total=%d", total)
+	}
+	if _, total, _ := st.ListTokens(TokenFilter{Query: "home"}); total != 4 {
+		t.Fatalf("query tokens: total=%d", total)
+	}
+	if _, total, _ := st.ListTokens(TokenFilter{DeviceID: device.ID}); total != 4 {
+		t.Fatalf("device tokens: total=%d", total)
+	}
+
+	if err := st.RevokeTokenByID(refresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.VerifyToken(refreshValue); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("refresh token still works: %v", err)
+	}
+	if err := st.RevokeTokenByID(access.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeTokenByID(access.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("double revoke: %v", err)
+	}
+	_ = expired
+	_ = revoked
+}
+
+func TestDeleteRevokedDevice(t *testing.T) {
+	st := newTestStore(t)
+	user, _, err := st.CreateUser("alice", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, _, err := st.CreateDevice(user.ID, "Home PC", "instance-1", "", "", "", "", "0.3.1", "", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, _, err := st.CreateToken(user.ID, device.ID, TokenAccess, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteRevokedDevice(device.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("active device delete: %v", err)
+	}
+	if err := st.RevokeDevice(device.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteRevokedDevice(device.ID); err != nil {
+		t.Fatalf("delete revoked: %v", err)
+	}
+	if _, err := st.DeviceByID(device.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("device still exists: %v", err)
+	}
+	if _, _, _, err := st.VerifyToken(value); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("token survived device delete: %v", err)
+	}
+}
+
+func TestAuditFiltersAndActions(t *testing.T) {
+	st := newTestStore(t)
+	user, _, err := st.CreateUser("alice", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Audit(user.ID, "device.rename", "rename-target", "10.0.0.1")
+	st.Audit(user.ID, "token.revoke", "token-target", "10.0.0.2")
+	st.Audit("", "panel.login.failed", "unknown", "10.0.0.3")
+
+	entries, total, err := st.ListAuditFiltered(AuditFilter{Action: "token.revoke"})
+	if err != nil || total != 1 || entries[0].Target != "token-target" {
+		t.Fatalf("action filter: total=%d err=%v", total, err)
+	}
+	entries, total, err = st.ListAuditFiltered(AuditFilter{Query: "alice"})
+	if err != nil || total != 2 {
+		t.Fatalf("query filter: total=%d err=%v", total, err)
+	}
+	_ = entries
+	entries, total, err = st.ListAuditFiltered(AuditFilter{Limit: -1})
+	if err != nil || total != 3 || len(entries) != 3 {
+		t.Fatalf("unlimited filter: total=%d len=%d err=%v", total, len(entries), err)
+	}
+	actions, err := st.AuditActions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(actions, ",")
+	for _, want := range []string{"device.rename", "panel.login.failed", "token.revoke"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing action %q in %v", want, actions)
+		}
 	}
 }
