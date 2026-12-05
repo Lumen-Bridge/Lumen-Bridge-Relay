@@ -54,7 +54,8 @@ const assetJS = `(function () {
       area.remove();
     }
     const label = button.dataset.copied || 'Скопировано';
-    const previous = button.textContent;
+    if (!button.dataset.original) button.dataset.original = button.textContent;
+    const previous = button.dataset.original;
     button.textContent = label;
     button.classList.add('copied');
     setTimeout(function () {
