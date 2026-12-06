@@ -401,7 +401,7 @@ const tokenTable = `{{define "token_table"}}
       <td data-label="Использован" class="muted">{{rel .LastUsedAt}}</td>
       <td data-label="Статус">{{template "token_status" .}}</td>
       <td data-label="">
-        {{if ne .Status "revoked"}}
+        {{if eq .Status "active"}}
         <form method="post" action="{{$.Base}}/tokens/revoke" data-confirm="Отозвать этот токен? Приложение потеряет доступ.">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="id" value="{{.ID}}">
@@ -470,9 +470,9 @@ const dashboardPage = `{{define "content"}}
     <div class="stat" data-stat="streams">{{.Stats.Streams}}</div>
     <div class="stat-foot">активных запросов</div>
   </div>
-  <a class="card stat-card" href="{{.Base}}/tokens?state=active" style="--tone:#fbbf24">
-    <div class="stat-head"><span class="stat-label">Активные токены</span><span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15 8l3 3"/></svg></span></div>
-    <div class="stat">{{.Stats.Tokens}}</div>
+  <a class="card stat-card" href="{{.Base}}/tokens?kind=refresh&state=active" style="--tone:#fbbf24">
+    <div class="stat-head"><span class="stat-label">Активные сессии</span><span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15 8l3 3"/></svg></span></div>
+    <div class="stat">{{.Stats.Sessions}}</div>
     <div class="stat-foot">Открыть →</div>
   </a>
   <a class="card stat-card" href="{{.Base}}/audit" style="--tone:#fb7185">
@@ -842,9 +842,10 @@ const settingsPage = `{{define "content"}}
         <div class="item"><div class="label">Администраторы</div><div class="value">{{.ActiveAdmins}}</div></div>
         <div class="item"><div class="label">Устройства</div><div class="value">{{.Stats.Devices}}{{if .Stats.Revoked}} <span class="muted">({{.Stats.Revoked}} отозвано)</span>{{end}}</div></div>
         <div class="item"><div class="label">Онлайн</div><div class="value">{{.Stats.Online}}</div></div>
-        <div class="item"><div class="label">Активные токены</div><div class="value">{{.Stats.Tokens}}</div></div>
-        <div class="item"><div class="label">Истёкшие токены</div><div class="value">{{.Stats.Expired}}</div></div>
+        <div class="item"><div class="label">Активные сессии</div><div class="value">{{.Stats.Sessions}}</div></div>
+        <div class="item"><div class="label">Архив токенов</div><div class="value">{{.Stats.Archive}}{{if .Stats.Archive}} <span class="muted">({{.Stats.Expired}} истекли, {{.Stats.TokenRevoked}} отозваны)</span>{{end}}</div></div>
       </div>
+      <p class="muted" style="margin:12px 0 0">Истёкшие access-токены старше 7 дней и отозванные refresh-токены старше 30 дней удаляются автоматически.</p>
     </div>
     <div class="card">
       <h2>Безопасность</h2>

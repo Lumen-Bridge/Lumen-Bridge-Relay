@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/relay"
 	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
@@ -70,9 +71,42 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	go runTokenPruner(ctx, db, logger)
+
 	if err := server.Run(ctx); err != nil {
 		logger.Error("relay stopped", "error", err)
 		os.Exit(1)
+	}
+}
+
+const (
+	tokenAccessRetention  = 7 * 24 * time.Hour
+	tokenRefreshRetention = 30 * 24 * time.Hour
+	tokenPruneInterval    = 24 * time.Hour
+)
+
+func runTokenPruner(ctx context.Context, db *store.Store, logger *slog.Logger) {
+	pruneTokens(db, logger)
+	ticker := time.NewTicker(tokenPruneInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pruneTokens(db, logger)
+		}
+	}
+}
+
+func pruneTokens(db *store.Store, logger *slog.Logger) {
+	removed, err := db.PruneTokens(tokenAccessRetention, tokenRefreshRetention)
+	if err != nil {
+		logger.Warn("token prune failed", "error", err)
+		return
+	}
+	if removed > 0 {
+		logger.Info("pruned old tokens", "count", removed)
 	}
 }
 

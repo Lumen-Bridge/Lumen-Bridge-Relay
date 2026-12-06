@@ -286,6 +286,81 @@ func TestTokenListingFiltersAndRevocation(t *testing.T) {
 	_ = revoked
 }
 
+func TestTokenCountsAndPruning(t *testing.T) {
+	st := newTestStore(t)
+	user, _, err := st.CreateUser("alice", "password-123", RoleUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	accessValue, _, err := st.CreateToken(user.ID, "", TokenAccess, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshValue, _, err := st.CreateToken(user.ID, "", TokenRefresh, 48*time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, oldAccess, err := st.CreateToken(user.ID, "", TokenAccess, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, oldRefresh, err := st.CreateToken(user.ID, "", TokenRefresh, 48*time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, recentExpired, err := st.CreateToken(user.ID, "", TokenAccess, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	day := int64(24 * time.Hour / time.Millisecond)
+	now := nowMs()
+	if _, err := st.db.Exec(`UPDATE tokens SET expires_at = ? WHERE id = ?`, now-8*day, oldAccess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ?`, now-31*day, oldRefresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE tokens SET expires_at = ? WHERE id = ?`, now-day, recentExpired.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	counts, err := st.TokenCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := TokenCounts{Active: 2, ActiveAccess: 1, ActiveRefresh: 1, Expired: 2, Revoked: 1}
+	if counts != want {
+		t.Fatalf("counts = %+v, want %+v", counts, want)
+	}
+
+	removed, err := st.PruneTokens(7*24*time.Hour, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 2 {
+		t.Fatalf("pruned = %d, want 2", removed)
+	}
+	counts, err = st.TokenCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = TokenCounts{Active: 2, ActiveAccess: 1, ActiveRefresh: 1, Expired: 1}
+	if counts != want {
+		t.Fatalf("counts after prune = %+v, want %+v", counts, want)
+	}
+	if _, total, err := st.ListTokens(TokenFilter{}); err != nil || total != 3 {
+		t.Fatalf("tokens after prune: total=%d err=%v", total, err)
+	}
+	if _, _, _, err := st.VerifyToken(accessValue); err != nil {
+		t.Fatalf("active access token was pruned: %v", err)
+	}
+	if _, _, _, err := st.VerifyToken(refreshValue); err != nil {
+		t.Fatalf("active refresh token was pruned: %v", err)
+	}
+}
+
 func TestDeleteRevokedDevice(t *testing.T) {
 	st := newTestStore(t)
 	user, _, err := st.CreateUser("alice", "password-123", RoleUser)

@@ -1167,6 +1167,59 @@ func (s *Store) RevokeTokenByID(id string) error {
 	return nil
 }
 
+// TokenCounts is a snapshot of token states used by the admin panel.
+type TokenCounts struct {
+	Active        int
+	ActiveAccess  int
+	ActiveRefresh int
+	Expired       int
+	Revoked       int
+}
+
+// TokenCounts returns token counts by state in a single query.
+func (s *Store) TokenCounts() (TokenCounts, error) {
+	now := nowMs()
+	var counts TokenCounts
+	err := s.db.QueryRow(`SELECT
+		COALESCE(SUM(CASE WHEN revoked_at = 0 AND (expires_at = 0 OR expires_at > ?) THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN kind = 'access' AND revoked_at = 0 AND (expires_at = 0 OR expires_at > ?) THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN kind = 'refresh' AND revoked_at = 0 AND (expires_at = 0 OR expires_at > ?) THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN revoked_at = 0 AND expires_at > 0 AND expires_at <= ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN revoked_at > 0 THEN 1 ELSE 0 END), 0)
+		FROM tokens`, now, now, now, now).
+		Scan(&counts.Active, &counts.ActiveAccess, &counts.ActiveRefresh, &counts.Expired, &counts.Revoked)
+	return counts, err
+}
+
+// PruneTokens deletes old inactive token records. Access tokens are removed
+// after accessRetention since expiry or revocation. Refresh tokens are removed
+// after refreshRetention since expiry or revocation. Active tokens are never
+// touched.
+func (s *Store) PruneTokens(accessRetention, refreshRetention time.Duration) (int64, error) {
+	if accessRetention < 0 {
+		accessRetention = 0
+	}
+	if refreshRetention < 0 {
+		refreshRetention = 0
+	}
+	now := nowMs()
+	accessCutoff := now - accessRetention.Milliseconds()
+	refreshCutoff := now - refreshRetention.Milliseconds()
+	res, err := s.db.Exec(`DELETE FROM tokens WHERE
+		(kind IN ('access', 'legacy') AND (
+			(revoked_at > 0 AND revoked_at <= ?) OR
+			(revoked_at = 0 AND expires_at > 0 AND expires_at <= ?)
+		)) OR
+		(kind = 'refresh' AND (
+			(revoked_at > 0 AND revoked_at <= ?) OR
+			(revoked_at = 0 AND expires_at > 0 AND expires_at <= ?)
+		))`, accessCutoff, accessCutoff, refreshCutoff, refreshCutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // ListTokens returns token metadata with display names, newest first.
 func (s *Store) ListTokens(f TokenFilter) ([]TokenRow, int, error) {
 	where := []string{"1=1"}

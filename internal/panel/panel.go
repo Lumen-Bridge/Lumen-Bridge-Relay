@@ -326,8 +326,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	users, _ := s.store.ListUsers()
 	devices, _ := s.store.ListDevices("")
 	rows := s.rows(devices)
-	_, activeTokens, _ := s.store.ListTokens(store.TokenFilter{State: "active", Limit: 1})
-	_, expiredTokens, _ := s.store.ListTokens(store.TokenFilter{State: "expired", Limit: 1})
+	tokenCounts, _ := s.store.TokenCounts()
 	now := time.Now()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
 	_, eventsToday, _ := s.store.ListAuditFiltered(store.AuditFilter{From: dayStart, Limit: 1})
@@ -336,8 +335,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	data.Subtitle = "Состояние relay, устройства и последние действия"
 	data.Devices = rows
 	data.Audit = audit
-	data.Stats = statsFor(rows, users, activeTokens, expiredTokens, eventsToday)
-	data.Alerts = s.alerts(users, rows, expiredTokens)
+	data.Stats = statsFor(rows, users, tokenCounts, eventsToday)
+	data.Alerts = s.alerts(users, rows)
 	data.PanelURL = s.URL()
 	s.render(w, "dashboard", data)
 }
@@ -516,8 +515,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	users, _ := s.store.ListUsers()
 	devices, _ := s.store.ListDevices("")
-	_, activeTokens, _ := s.store.ListTokens(store.TokenFilter{State: "active", Limit: 1})
-	_, expiredTokens, _ := s.store.ListTokens(store.TokenFilter{State: "expired", Limit: 1})
+	tokenCounts, _ := s.store.TokenCounts()
 	data := s.baseData("Настройки", "settings", user, session)
 	data.Subtitle = "Параметры relay и панели"
 	data.PanelURL = s.URL()
@@ -528,7 +526,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	data.Uptime = humanDuration(time.Since(s.startedAt))
 	data.MaxDevices = s.cfg.MaxDevicesPerUser
 	data.EnrollmentEnabled = s.cfg.EnrollmentEnabled
-	data.Stats = statsFor(s.rows(devices), users, activeTokens, expiredTokens, 0)
+	data.Stats = statsFor(s.rows(devices), users, tokenCounts, 0)
 	data.ActiveAdmins = activeAdmins(users)
 	data.Notice = r.URL.Query().Get("notice")
 	data.Error = r.URL.Query().Get("error")
@@ -946,7 +944,7 @@ func (s *Server) paginate(data *pageData, r *http.Request, total, limit, offset 
 	}
 }
 
-func (s *Server) alerts(users []store.User, devices []deviceRow, expiredTokens int) []alert {
+func (s *Server) alerts(users []store.User, devices []deviceRow) []alert {
 	var out []alert
 	revoked := 0
 	missingKey := 0
@@ -967,12 +965,6 @@ func (s *Server) alerts(users []store.User, devices []deviceRow, expiredTokens i
 		out = append(out, alert{
 			Text: fmt.Sprintf("Отозванных устройств: %d — их можно удалить.", revoked),
 			Href: s.cfg.BasePath + "/devices?status=revoked",
-		})
-	}
-	if expiredTokens > 0 {
-		out = append(out, alert{
-			Text: fmt.Sprintf("Истёкших токенов: %d — отзовите или выпустите новые.", expiredTokens),
-			Href: s.cfg.BasePath + "/tokens?state=expired",
 		})
 	}
 	if missingKey > 0 {
@@ -1292,7 +1284,7 @@ func clientIP(r *http.Request) string {
 
 func ptr[T any](value T) *T { return &value }
 
-func statsFor(devices []deviceRow, users []store.User, tokens, expired, events int) statsData {
+func statsFor(devices []deviceRow, users []store.User, tokens store.TokenCounts, events int) statsData {
 	var online, streams, revoked int
 	for _, device := range devices {
 		if device.Status == "revoked" {
@@ -1310,28 +1302,34 @@ func statsFor(devices []deviceRow, users []store.User, tokens, expired, events i
 		}
 	}
 	return statsData{
-		Users:       len(users),
-		Devices:     len(devices),
-		Online:      online,
-		Streams:     streams,
-		Tokens:      tokens,
-		Expired:     expired,
-		Revoked:     revoked,
-		Disabled:    disabled,
-		EventsToday: events,
+		Users:        len(users),
+		Devices:      len(devices),
+		Online:       online,
+		Streams:      streams,
+		Tokens:       tokens.Active,
+		Sessions:     tokens.ActiveRefresh,
+		Expired:      tokens.Expired,
+		TokenRevoked: tokens.Revoked,
+		Revoked:      revoked,
+		Archive:      tokens.Expired + tokens.Revoked,
+		Disabled:     disabled,
+		EventsToday:  events,
 	}
 }
 
 type statsData struct {
-	Users       int
-	Devices     int
-	Online      int
-	Streams     int
-	Tokens      int
-	Expired     int
-	Revoked     int
-	Disabled    int
-	EventsToday int
+	Users        int
+	Devices      int
+	Online       int
+	Streams      int
+	Tokens       int
+	Sessions     int
+	Expired      int
+	TokenRevoked int
+	Revoked      int
+	Archive      int
+	Disabled     int
+	EventsToday  int
 }
 
 type deviceRow struct {
