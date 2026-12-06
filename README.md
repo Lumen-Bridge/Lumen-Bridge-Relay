@@ -137,6 +137,41 @@ RELAY_UID=$(id -u) RELAY_GID=$(id -g) docker compose -f deploy/docker-compose.ym
 
 Relay слушает `127.0.0.1:8787`; наружу его публикует nginx.
 
+### Обновление через скрипт
+
+В репозитории есть безопасный деплой с бэкапом и откатом:
+
+- `deploy/deploy-relay.ps1` — Windows;
+- `deploy/deploy-relay.sh` — Linux/macOS;
+- `deploy/remote-install.sh` — общий установщик на сервере.
+
+Скрипт собирает `linux/amd64`, копирует бинарник, останавливает сервис, делает
+бэкап бинарника и SQLite (`relay.db`, `-wal`, `-shm`), ставит новую версию,
+запускает сервис и проверяет `/healthz`. При ошибке возвращает старый бинарник.
+
+Windows:
+
+```powershell
+.\tools\lm-relay\deploy\deploy-relay.ps1 `
+  -Server 87.120.165.9 `
+  -KeyPath ~\.ssh\shorkey_deploy
+```
+
+Linux/macOS:
+
+```bash
+tools/lm-relay/deploy/deploy-relay.sh \
+  --server 87.120.165.9 \
+  --key ~/.ssh/shorkey_deploy
+```
+
+Полезные параметры: `--service`, `--remote-dir`, `--db`, `--backup-dir`,
+`--health-url`, `--skip-build`, `--binary`. Пути и имя сервиса можно задать
+переменными `LM_RELAY_*`. Скрипт не содержит ключей и паролей.
+
+Ручной запуск из GitHub Actions: **Deploy Relay**. Нужен секрет
+`VPS_SSH_KEY`; хост, пользователь, порт и health URL задаются при запуске.
+
 ## nginx и сертификат
 
 ```bash
