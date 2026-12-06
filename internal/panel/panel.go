@@ -35,6 +35,21 @@ const assetJS = `(function () {
     if (form && !window.confirm(form.dataset.confirm)) event.preventDefault();
   });
 
+  const navToggle = document.querySelector('[data-nav-toggle]');
+  if (navToggle) {
+    navToggle.addEventListener('click', function () {
+      document.body.classList.toggle('nav-open');
+    });
+    document.querySelectorAll('[data-nav-close], .nav-item').forEach(function (node) {
+      node.addEventListener('click', function () {
+        document.body.classList.remove('nav-open');
+      });
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') document.body.classList.remove('nav-open');
+    });
+  }
+
   document.addEventListener('click', async function (event) {
     const button = event.target.closest('[data-copy]');
     if (!button) return;

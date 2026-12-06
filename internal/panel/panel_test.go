@@ -135,6 +135,9 @@ func TestPanelPagesRender(t *testing.T) {
 		if !strings.Contains(body, "</html>") || !strings.Contains(body, "lm-relay 0.3.1") {
 			t.Fatalf("%s: page did not render fully (%d bytes)", page, len(body))
 		}
+		if !strings.Contains(body, `class="sidebar"`) || !strings.Contains(body, "/assets/app.js") {
+			t.Fatalf("%s: panel shell or script missing", page)
+		}
 	}
 }
 
