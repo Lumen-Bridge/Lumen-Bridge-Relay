@@ -320,6 +320,51 @@ func (s *Store) migrate() error {
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS sync_devices (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			public_key TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			last_seen_at INTEGER NOT NULL DEFAULT 0,
+			revoked_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS sync_devices_user
+			ON sync_devices(user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS sync_envelopes (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			target_device_id TEXT NOT NULL,
+			sender_device_id TEXT NOT NULL,
+			epoch INTEGER NOT NULL DEFAULT 1,
+			wrapped_key TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			UNIQUE(user_id, target_device_id, epoch)
+		)`,
+		`CREATE INDEX IF NOT EXISTS sync_envelopes_target
+			ON sync_envelopes(user_id, target_device_id, epoch)`,
+		`CREATE TABLE IF NOT EXISTS sync_records (
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			chat_id TEXT NOT NULL,
+			device_id TEXT NOT NULL,
+			revision INTEGER NOT NULL,
+			deleted INTEGER NOT NULL DEFAULT 0,
+			ciphertext BLOB NOT NULL,
+			updated_at INTEGER NOT NULL,
+			seq INTEGER NOT NULL,
+			PRIMARY KEY (user_id, chat_id, device_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS sync_records_seq
+			ON sync_records(user_id, seq)`,
+		`CREATE TABLE IF NOT EXISTS sync_blobs (
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			id TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			ciphertext BLOB NOT NULL,
+			created_at INTEGER NOT NULL,
+			last_seen_at INTEGER NOT NULL,
+			PRIMARY KEY (user_id, id)
+		)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {

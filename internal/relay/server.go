@@ -42,7 +42,7 @@ type attemptWindow struct {
 }
 
 // Version is reported by the status endpoint.
-const Version = "0.4.3"
+const Version = "0.5.0"
 
 // New builds a relay from the legacy relay.json device list. It has no panel
 // and no SQLite database; tests and existing deployments can keep using it.
@@ -119,6 +119,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/auth/logout", s.handleLogout)
 	mux.HandleFunc("/api/auth/devices", s.handleDevices)
 	mux.HandleFunc("/api/auth/pairing", s.handlePairing)
+	mux.HandleFunc("/api/sync/devices", s.handleSyncDevices)
+	mux.HandleFunc("/api/sync/devices/revoke", s.handleSyncDeviceRevoke)
+	mux.HandleFunc("/api/sync/key", s.handleSyncKey)
+	mux.HandleFunc("/api/sync/changes", s.handleSyncChanges)
+	mux.HandleFunc("/api/sync/blobs/", s.handleSyncBlob)
+	mux.HandleFunc("/api/sync/status", s.handleSyncStatus)
 	mux.HandleFunc("/d/{device}/{rest...}", s.handleProxy)
 	return mux
 }

@@ -62,6 +62,10 @@ type Config struct {
 	// SQLite database with accounts, devices, tokens and panel sessions.
 	DBPath string `json:"db_path"`
 
+	// End-to-end encrypted chat sync.
+	SyncMaxBlobBytes int64 `json:"sync_max_blob_bytes"`
+	SyncMaxBytes     int64 `json:"sync_max_bytes"`
+
 	// Admin panel. It listens separately from the public relay front and is
 	// served under a random secret path.
 	PanelEnabled      *bool  `json:"panel_enabled,omitempty"`
@@ -119,6 +123,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.DBPath == "" {
 		c.DBPath = "relay.db"
+	}
+	if c.SyncMaxBlobBytes <= 0 {
+		c.SyncMaxBlobBytes = 16 << 20
+	}
+	if c.SyncMaxBytes <= 0 {
+		c.SyncMaxBytes = 1 << 30
 	}
 	if c.PanelListen == "" {
 		c.PanelListen = "127.0.0.1:8788"
