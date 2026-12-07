@@ -32,7 +32,7 @@ import (
 const maxStreams = 64
 
 // Version is reported during enrollment and in the agent metadata header.
-const Version = "0.4.1"
+const Version = "0.4.2"
 
 // agentMaxBody bounds the decrypted E2E request body that the agent buffers
 // before it answers. It matches the relay's default max_body_bytes.
@@ -104,7 +104,7 @@ func New(cfg Config, logger *slog.Logger) (*Agent, error) {
 		cfg:      cfg,
 		log:      logger,
 		client:   &http.Client{Transport: newTransport(tlsConfig)},
-		wsClient: &http.Client{Transport: newTransport(tlsConfig)},
+		wsClient: &http.Client{Transport: newWSTransport(tlsConfig)},
 		slots:    make(chan struct{}, maxStreams),
 		identity: identity,
 	}, nil
@@ -147,6 +147,16 @@ func (a *Agent) Fingerprint() string {
 		return ""
 	}
 	return a.identity.Fingerprint()
+}
+
+// newWSTransport bounds only the WebSocket handshake. A dead route used to
+// leave the agent stuck in dial for minutes; the normal request client must
+// stay unbounded because a local model may take minutes before its headers.
+func newWSTransport(tlsConfig *tls.Config) *http.Transport {
+	transport := newTransport(tlsConfig)
+	transport.ResponseHeaderTimeout = 20 * time.Second
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	return transport
 }
 
 func newTransport(tlsConfig *tls.Config) *http.Transport {
