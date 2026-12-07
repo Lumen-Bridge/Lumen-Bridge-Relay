@@ -38,6 +38,11 @@ func main() {
 	if *enroll {
 		code := strings.TrimSpace(*pairingCode)
 		pass := *password
+		if pass == "" {
+			// The Windows installer passes the password through the
+			// environment so it does not show up in the process command line.
+			pass = os.Getenv("LM_RELAY_PASSWORD")
+		}
 		if code == "" && pass == "" {
 			fmt.Fprint(os.Stderr, "Пароль relay: ")
 			value, err := term.ReadPassword(int(os.Stdin.Fd()))

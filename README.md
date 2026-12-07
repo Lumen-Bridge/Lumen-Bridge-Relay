@@ -57,7 +57,8 @@ Relay 0.3 добавляет SQLite, аккаунты, автоматическ�
    Код действует 10 минут и срабатывает один раз. Старый вариант
    `-username alice` остался как резервный: пароль спрашивается один раз и не
    сохраняется. Агент создаёт устройство, записывает `device_id` и `agent_secret`
-   с правами `0600` и подключается сам.
+   с правами `0600` и подключается сам. На Windows привязку и автозапуск делает
+   `deploy\windows\install-agent.ps1` (см. раздел «Агент рядом с LM Studio»).
 5. В LM Chat: **Настройки → Аккаунт relay** → адрес, логин и пароль. Устройства
    появятся в списке серверов автоматически в смешанном режиме.
 
@@ -243,19 +244,35 @@ systemctl --user daemon-reload
 systemctl --user enable --now lm-relay-agent
 ```
 
-На Windows агент запускается как обычный `agent.exe -config agent.json`.
-Для автозапуска при входе пользователя есть готовый скрипт (Планировщик
-заданий, без прав администратора):
+На Windows агент привязывается и ставится в автозапуск одной командой. Код
+создаётся в приложении: **Аккаунт relay → Подключить сервер**.
 
 ```powershell
 cd tools\lm-relay
 .\deploy\windows\install-agent.ps1 `
   -AgentPath .\agent.exe `
-  -ConfigPath "$env:USERPROFILE\.config\lm-computer\relay-agent.json"
+  -Relay https://lm.example.com `
+  -Code K7M4-P9QX
 ```
 
-Удалить задачу: `.\deploy\windows\uninstall-agent.ps1`. Задача работает в
-сеансе пользователя — так же, как LM Studio.
+Если код недоступен, можно привязать по логину; пароль скрипт спросит один раз
+и передаст агенту через переменную окружения, а не через командную строку:
+
+```powershell
+.\deploy\windows\install-agent.ps1 `
+  -AgentPath .\agent.exe `
+  -Relay https://lm.example.com `
+  -Username alice
+```
+
+Конфиг по умолчанию пишется в
+`%USERPROFILE%\.config\lm-computer\relay-agent.json`. Скрипт создаёт задачу
+Планировщика `LM Relay Agent`, запускает её и не требует прав администратора.
+Чтобы обновить автозапуск поверх готового конфига, добавьте `-SkipEnroll`; чтобы
+только зарегистрировать задачу без запуска — `-NoStart`. Удалить задачу:
+`.\deploy\windows\uninstall-agent.ps1`. Задача работает в сеансе пользователя —
+так же, как LM Studio. Подробнее: вики
+[«Аккаунты relay»](https://github.com/creator-mine/lm-chat/wiki/Accounts).
 
 ## Проверка
 
