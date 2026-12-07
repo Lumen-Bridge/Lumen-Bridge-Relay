@@ -23,8 +23,10 @@ param(
 
     [string]$ConfigPath = "$env:USERPROFILE\.config\lm-computer\relay-agent.json",
 
+    [Alias("Relay")]
     [string]$RelayUrl,
 
+    [Alias("Code")]
     [string]$PairingCode,
 
     [string]$Username,
