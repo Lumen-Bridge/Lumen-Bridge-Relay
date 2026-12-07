@@ -569,6 +569,17 @@ const userPage = `{{define "content"}}
       <input type="hidden" name="id" value="{{.ID}}">
       <button class="danger" type="submit">Отозвать все токены</button>
     </form>
+    {{if ne .ID $.User.ID}}
+    {{if eq .Devices 0}}
+    <form method="post" action="{{$.Base}}/users/delete" data-confirm="Удалить пользователя {{.Username}}? Его токены, доступы и данные сессий будут удалены без возможности восстановления.">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="id" value="{{.ID}}">
+      <button class="danger" type="submit">Удалить пользователя</button>
+    </form>
+    {{else}}
+    <p class="muted" style="margin:0">У пользователя есть устройства — сначала удалите или передайте их.</p>
+    {{end}}
+    {{end}}
   </div>
   {{if and .IsAdmin (le $.ActiveAdmins 1)}}<p class="muted" style="margin:10px 0 0">Это последний активный администратор — снять роль нельзя.</p>{{end}}
 </div>

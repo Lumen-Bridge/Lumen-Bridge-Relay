@@ -577,6 +577,20 @@ func (s *Store) SetUserDisabled(id string, disabled bool) error {
 	return nil
 }
 
+// DeleteUser removes an account. Foreign keys cascade to its devices,
+// shares, pairing codes, tokens, sessions and sync records. Audit rows are
+// intentionally kept as history.
+func (s *Store) DeleteUser(id string) error {
+	result, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SetUserPassword changes a password.
 func (s *Store) SetUserPassword(id, password string) error {
 	if len(password) < 8 {

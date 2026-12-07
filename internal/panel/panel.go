@@ -212,6 +212,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(base+"/users/password", s.handleUserPassword)
 	mux.HandleFunc(base+"/users/toggle", s.handleUserToggle)
 	mux.HandleFunc(base+"/users/role", s.handleUserRole)
+	mux.HandleFunc(base+"/users/delete", s.handleUserDelete)
 	mux.HandleFunc(base+"/users/tokens/revoke", s.handleUserTokensRevoke)
 	mux.HandleFunc(base+"/users/", s.handleUserDetail)
 	mux.HandleFunc(base+"/devices", s.handleDevices)
@@ -675,6 +676,38 @@ func (s *Server) handleUserRole(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.Audit(user.ID, "user.role", target.Username+" → "+role, clientIP(r))
 	s.redirect(w, r, "Роль обновлена", "", s.cfg.BasePath+"/users/"+target.ID)
+}
+
+func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
+	if !ok {
+		return
+	}
+	target, err := s.store.UserByID(r.FormValue("id"))
+	if err != nil {
+		s.redirect(w, r, "", "Пользователь не найден", s.cfg.BasePath+"/users")
+		return
+	}
+	if target.ID == user.ID {
+		s.redirect(w, r, "", "Нельзя удалить свой аккаунт", s.cfg.BasePath+"/users/"+target.ID)
+		return
+	}
+	devices, _ := s.store.ListDevices(target.ID)
+	if len(devices) > 0 {
+		s.redirect(w, r, "", "Сначала удалите или передайте устройства пользователя", s.cfg.BasePath+"/users/"+target.ID)
+		return
+	}
+	users, _ := s.store.ListUsers()
+	if target.IsAdmin() && activeAdmins(users) <= 1 {
+		s.redirect(w, r, "", "Нельзя удалить последнего администратора", s.cfg.BasePath+"/users/"+target.ID)
+		return
+	}
+	if err := s.store.DeleteUser(target.ID); err != nil {
+		s.redirect(w, r, "", errText(err), s.cfg.BasePath+"/users/"+target.ID)
+		return
+	}
+	s.store.Audit(user.ID, "user.delete", target.Username, clientIP(r))
+	s.redirect(w, r, "Пользователь "+target.Username+" удалён", "", s.cfg.BasePath+"/users")
 }
 
 func (s *Server) handleUserTokensRevoke(w http.ResponseWriter, r *http.Request) {
