@@ -265,8 +265,13 @@ func TestAgentSelfUpdateReplacesBinary(t *testing.T) {
 	panel.installFn = func(newPath, target string) error {
 		return os.Rename(newPath, target)
 	}
-	restarted := false
-	panel.restartFn = func(string, string) { restarted = true }
+	restarted := make(chan struct{}, 1)
+	panel.restartFn = func(string, string) {
+		select {
+		case restarted <- struct{}{}:
+		default:
+		}
+	}
 
 	handler := panel.Handler()
 	recorder := panelRequest(t, handler, http.MethodPost, "/api/update/check", strings.NewReader("{}"), panel.token)
@@ -309,7 +314,9 @@ func TestAgentSelfUpdateReplacesBinary(t *testing.T) {
 	if !bytes.Equal(data, newBinary) {
 		t.Fatalf("binary not replaced: %q", data)
 	}
-	if !restarted {
+	select {
+	case <-restarted:
+	case <-time.After(time.Second):
 		t.Fatal("restart was not requested")
 	}
 	if _, err := os.Stat(exe + ".bak-" + agent.Version); err != nil {
