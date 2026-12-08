@@ -1,0 +1,85 @@
+name: Deploy Relay
+
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: SSH host of the relay VPS
+        required: true
+        default: 177.202.74.133
+        type: string
+      user:
+        description: SSH user
+        required: true
+        default: root
+        type: string
+      port:
+        description: SSH port
+        required: true
+        default: "22"
+        type: string
+      service:
+        description: systemd service name
+        required: true
+        default: lm-relay
+        type: string
+      db:
+        description: SQLite database path
+        required: true
+        default: /opt/lm-relay/data/relay.db
+        type: string
+      health_url:
+        description: Health check URL executed on the server
+        required: true
+        default: http://127.0.0.1:8787/healthz
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-relay
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Install SSH key
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$SSH_KEY" ]; then
+            echo "VPS_SSH_KEY secret is not configured" >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Build and deploy
+        env:
+          LM_RELAY_SERVER: ${{ inputs.server }}
+          LM_RELAY_USER: ${{ inputs.user }}
+          LM_RELAY_PORT: ${{ inputs.port }}
+          LM_RELAY_KEY: ~/.ssh/deploy_key
+          LM_RELAY_SERVICE: ${{ inputs.service }}
+          LM_RELAY_DB: ${{ inputs.db }}
+          LM_RELAY_HEALTH_URL: ${{ inputs.health_url }}
+        run: |
+          chmod +x deploy/deploy-relay.sh
+          deploy/deploy-relay.sh \
+            --server "$LM_RELAY_SERVER" \
+            --user "$LM_RELAY_USER" \
+            --port "$LM_RELAY_PORT" \
+            --key "$LM_RELAY_KEY" \
+            --service "$LM_RELAY_SERVICE" \
+            --db "$LM_RELAY_DB" \
+            --health-url "$LM_RELAY_HEALTH_URL"
