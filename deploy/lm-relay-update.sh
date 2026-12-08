@@ -37,7 +37,8 @@ if ! flock -n 9; then
 fi
 
 api="https://api.github.com/repos/$REPO/releases/latest"
-json="$(curl -fsSL -H 'User-Agent: lm-relay-updater' "$api")"
+CURL=(curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 3)
+json="$("${CURL[@]}" -H 'User-Agent: lm-relay-updater' "$api")"
 tag="$(printf '%s' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 if [ -z "$tag" ]; then
   status "could not read the latest release tag"
@@ -50,11 +51,11 @@ sums_url="https://github.com/$REPO/releases/download/$tag/SHA256SUMS"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-if ! curl -fsSL -o "$tmp/relay" "$url"; then
+if ! "${CURL[@]}" -o "$tmp/relay" "$url"; then
   status "could not download $asset"
   exit 1
 fi
-if ! curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url"; then
+if ! "${CURL[@]}" -o "$tmp/SHA256SUMS" "$sums_url"; then
   status "could not download SHA256SUMS for $tag"
   exit 1
 fi

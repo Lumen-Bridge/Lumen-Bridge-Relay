@@ -42,7 +42,7 @@ type attemptWindow struct {
 }
 
 // Version is reported by the status endpoint.
-const Version = "0.7.0"
+const Version = "0.7.1"
 
 // New builds a relay from the legacy relay.json device list. It has no panel
 // and no SQLite database; tests and existing deployments can keep using it.
