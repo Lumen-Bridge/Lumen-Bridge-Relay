@@ -122,7 +122,7 @@ func TestPairingAndDeviceSharing(t *testing.T) {
 		}
 	}
 
-	setShares([]string{bob.Username})
+	setShares([]string{bob.Username, "deleted-user"})
 	body = getDevices(t, server.URL, bobToken)
 	var list struct {
 		Devices []struct {

@@ -542,6 +542,7 @@ func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := make([]string, 0, len(request.Clients))
 	names := make([]string, 0, len(request.Clients))
+	skipped := make([]string, 0)
 	seen := make(map[string]bool)
 	for _, name := range request.Clients {
 		name = strings.TrimSpace(name)
@@ -551,8 +552,10 @@ func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
 		seen[strings.ToLower(name)] = true
 		client, err := s.store.UserByUsername(name)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown client: " + name})
-			return
+			// A user may have been deleted after the agent cached the share
+			// list. Skip it instead of rejecting every other share.
+			skipped = append(skipped, name)
+			continue
 		}
 		if client.ID == device.UserID {
 			continue
@@ -583,7 +586,7 @@ func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
 			s.store.Audit(device.UserID, "device.share.revoke", share.Username, clientIP(r))
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "clients": names})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "clients": names, "skipped": skipped})
 }
 
 // ---------------------------------------------------------------- auth API
