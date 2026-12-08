@@ -1,0 +1,12 @@
+[Unit]
+Description=Update the Lumen Bridge relay from GitHub releases
+Documentation=https://github.com/Lumen-Bridge/Lumen-Bridge-Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lm-relay-update
+Nice=10
+IOSchedulingClass=best-effort
+# The script replaces /opt/lm-relay and restarts lm-relay.service.

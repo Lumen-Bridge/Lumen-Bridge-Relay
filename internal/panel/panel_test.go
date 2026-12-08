@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,6 +27,11 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	return newFixtureWith(t, nil)
+}
+
+func newFixtureWith(t *testing.T, mutate func(*panel.Config)) *fixture {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "relay.db")
 	st, err := store.Open(dbPath)
@@ -54,14 +60,18 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("create session: %v", err)
 	}
 
-	p, err := panel.New(st, panel.Config{
+	panelCfg := panel.Config{
 		BasePath:          "/secret/panel",
 		PublicURL:         "https://relay.example",
 		Version:           "0.3.1",
 		DBPath:            dbPath,
 		MaxDevicesPerUser: 5,
 		EnrollmentEnabled: true,
-	}, func(string) (bool, int) { return true, 0 }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	if mutate != nil {
+		mutate(&panelCfg)
+	}
+	p, err := panel.New(st, panelCfg, func(string) (bool, int) { return true, 0 }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("new panel: %v", err)
 	}
@@ -150,6 +160,64 @@ func TestPanelStatusJSON(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, `"devices"`) || !strings.Contains(body, `"online"`) {
 		t.Fatalf("unexpected status body: %s", body)
+	}
+}
+
+func TestPanelTriggersUpdate(t *testing.T) {
+	dir := t.TempDir()
+	request := filepath.Join(dir, "update.request")
+	status := filepath.Join(dir, "update.status")
+	f := newFixtureWith(t, func(cfg *panel.Config) {
+		cfg.UpdateEnabled = true
+		cfg.UpdateRequestFile = request
+		cfg.UpdateStatusFile = status
+	})
+	if err := os.WriteFile(status, []byte("2026-12-08T10:00:00Z updated to 0.6.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	page := f.get(t, f.basePath+"/settings", true)
+	if page.Code != http.StatusOK {
+		t.Fatalf("settings = %d", page.Code)
+	}
+	body := page.Body.String()
+	if !strings.Contains(body, "Обновить relay") || !strings.Contains(body, "updated to 0.6.0") {
+		t.Fatalf("update card missing: %s", body)
+	}
+
+	if rec := f.post(t, f.basePath+"/update", nil, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("update without CSRF = %d", rec.Code)
+	}
+	if _, err := os.Stat(request); err == nil {
+		t.Fatal("request file was written without a CSRF token")
+	}
+
+	rec := f.post(t, f.basePath+"/update", nil, true)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("update = %d", rec.Code)
+	}
+	data, err := os.ReadFile(request)
+	if err != nil {
+		t.Fatalf("request file: %v", err)
+	}
+	if !strings.Contains(string(data), "admin") {
+		t.Fatalf("request payload: %s", data)
+	}
+}
+
+func TestPanelUpdateHiddenWhenDisabled(t *testing.T) {
+	f := newFixture(t)
+	page := f.get(t, f.basePath+"/settings", true)
+	if strings.Contains(page.Body.String(), "Обновить relay") {
+		t.Fatal("update button is visible without configuration")
+	}
+	rec := f.post(t, f.basePath+"/update", nil, true)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("disabled update = %d", rec.Code)
+	}
+	location := rec.Header().Get("Location")
+	if !strings.Contains(location, "error=") {
+		t.Fatalf("missing error redirect: %q", location)
 	}
 }
 

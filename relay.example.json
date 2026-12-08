@@ -20,5 +20,9 @@
   "allow_enrollment": true,
   "max_devices_per_user": 5,
 
+  "update_enabled": false,
+  "update_request_file": "",
+  "update_status_file": "",
+
   "devices": {}
 }

@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for Lumen Bridge relay update requests
+Documentation=https://github.com/Lumen-Bridge/Lumen-Bridge-Relay
+
+[Path]
+PathExists=/var/lib/lm-relay/update.request
+Unit=lm-relay-update.service
+
+[Install]
+WantedBy=multi-user.target

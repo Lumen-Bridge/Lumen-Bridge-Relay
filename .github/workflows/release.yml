@@ -62,6 +62,9 @@ jobs:
           cp deploy/deploy-relay.sh deploy/deploy-relay.ps1 \
              deploy/remote-install.sh deploy/windows/install-agent.ps1 \
              deploy/windows/uninstall-agent.ps1 \
+             deploy/lm-relay-update.sh deploy/install-update.sh \
+             deploy/systemd/lm-relay-update.service \
+             deploy/systemd/lm-relay-update.path \
              relay.example.json agent.example.json dist/
           ( cd dist && sha256sum * > SHA256SUMS )
 

@@ -830,6 +830,22 @@ const settingsPage = `{{define "content"}}
       </div>
     </div>
     <div class="card">
+      <h2>Обновление</h2>
+      <div class="kv">
+        <div class="item"><div class="label">Установленная версия</div><div class="value mono">{{.Version}}</div></div>
+        {{if .UpdateStatus}}<div class="item"><div class="label">Последнее обновление</div><div class="value mono">{{.UpdateStatus}}</div></div>{{end}}
+      </div>
+      {{if .UpdateEnabled}}
+      <form method="post" action="{{.Base}}/update" data-confirm="Скачать последний релиз relay, проверить SHA-256 и перезапустить службу? Панель вернётся через несколько секунд.">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="primary" type="submit" style="margin-top:12px">Обновить relay</button>
+      </form>
+      <p class="muted" style="margin:10px 0 0">Агент скачивает последний релиз с GitHub, сверяет контрольную сумму и перезапускает службу. При ошибке откатывается на резервную копию.</p>
+      {{else}}
+      <p class="muted" style="margin:12px 0 0">Самообновление выключено. Установите path/service из <span class="mono">deploy/systemd</span> и укажите <span class="mono">update_request_file</span>.</p>
+      {{end}}
+    </div>
+    <div class="card">
       <h2>Панель</h2>
       <div class="kv">
         <div class="item"><div class="label">Ссылка</div><div class="value mono" data-copy="{{.PanelURL}}" title="Копировать">{{.PanelURL}}</div></div>

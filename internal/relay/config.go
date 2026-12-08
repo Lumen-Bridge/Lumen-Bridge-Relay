@@ -83,6 +83,12 @@ type Config struct {
 	// Auto-enrollment limits.
 	AllowEnrollment   *bool `json:"allow_enrollment,omitempty"`
 	MaxDevicesPerUser int   `json:"max_devices_per_user"`
+
+	// Self-update. The panel writes a request file; a root path unit runs
+	// deploy/lm-relay-update.sh. Empty UpdateRequestFile hides the button.
+	UpdateEnabled     *bool  `json:"update_enabled,omitempty"`
+	UpdateRequestFile string `json:"update_request_file"`
+	UpdateStatusFile  string `json:"update_status_file"`
 }
 
 // LoadConfig reads, defaults and validates a relay configuration.
@@ -167,6 +173,12 @@ func (c Config) PanelEnabledValue() bool {
 // EnrollmentEnabled is the effective enrollment switch.
 func (c Config) EnrollmentEnabled() bool {
 	return c.AllowEnrollment == nil || *c.AllowEnrollment
+}
+
+// UpdateEnabledValue reports whether the panel may trigger a self-update.
+func (c Config) UpdateEnabledValue() bool {
+	enabled := c.UpdateEnabled == nil || *c.UpdateEnabled
+	return enabled && strings.TrimSpace(c.UpdateRequestFile) != ""
 }
 
 // CookieSecureValue is the effective cookie flag.

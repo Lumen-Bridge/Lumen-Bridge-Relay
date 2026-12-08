@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -127,6 +128,9 @@ type Config struct {
 	DBPath            string
 	MaxDevicesPerUser int
 	EnrollmentEnabled bool
+	UpdateEnabled     bool
+	UpdateRequestFile string
+	UpdateStatusFile  string
 }
 
 // Server is the panel HTTP handler.
@@ -228,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(base+"/audit", s.handleAudit)
 	mux.HandleFunc(base+"/audit.csv", s.handleAuditCSV)
 	mux.HandleFunc(base+"/settings", s.handleSettings)
+	mux.HandleFunc(base+"/update", s.handleUpdate)
 	mux.HandleFunc(base+"/status.json", s.handleStatus)
 	mux.HandleFunc(base+"/assets/app.js", s.handleAssetJS)
 	mux.HandleFunc(base+"/", s.handleDashboard)
@@ -527,11 +532,56 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	data.Uptime = humanDuration(time.Since(s.startedAt))
 	data.MaxDevices = s.cfg.MaxDevicesPerUser
 	data.EnrollmentEnabled = s.cfg.EnrollmentEnabled
+	data.UpdateEnabled = s.cfg.UpdateEnabled && strings.TrimSpace(s.cfg.UpdateRequestFile) != ""
+	data.UpdateStatus = readUpdateStatus(s.cfg.UpdateStatusFile)
 	data.Stats = statsFor(s.rows(devices), users, tokenCounts, 0)
 	data.ActiveAdmins = activeAdmins(users)
 	data.Notice = r.URL.Query().Get("notice")
 	data.Error = r.URL.Query().Get("error")
 	s.render(w, "settings", data)
+}
+
+// handleUpdate writes a request file that a root systemd path unit picks up.
+// The relay process itself runs unprivileged and cannot replace its binary.
+func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.requirePost(w, r)
+	if !ok {
+		return
+	}
+	fallback := s.cfg.BasePath + "/settings"
+	if !s.cfg.UpdateEnabled || strings.TrimSpace(s.cfg.UpdateRequestFile) == "" {
+		s.redirect(w, r, "", "самообновление не настроено", fallback)
+		return
+	}
+	payload := fmt.Sprintf("requested by %s at %s\n",
+		user.Username, time.Now().UTC().Format(time.RFC3339))
+	if err := os.WriteFile(s.cfg.UpdateRequestFile, []byte(payload), 0o644); err != nil {
+		s.store.Audit(user.ID, "relay.update.failed", err.Error(), clientIP(r))
+		s.redirect(w, r, "", "не удалось поставить обновление: "+err.Error(), fallback)
+		return
+	}
+	s.store.Audit(user.ID, "relay.update", "", clientIP(r))
+	s.redirect(w, r,
+		"Обновление запущено. Relay перезапустится, панель вернётся через несколько секунд.",
+		"", fallback)
+}
+
+func readUpdateStatus(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4096))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -1437,6 +1487,8 @@ type pageData struct {
 	Uptime            string
 	MaxDevices        int
 	EnrollmentEnabled bool
+	UpdateEnabled     bool
+	UpdateStatus      string
 	Secret            string
 	SecretTitle       string
 	SecretHint        string

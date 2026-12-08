@@ -380,6 +380,37 @@ curl -sS -H "X-Relay-Token: $TOKEN" \
 а кнопка «Обновить» опрашивает эндпоинт снова. Запрос намеренно идёт вне E2E:
 relay всё равно видит только факт подключения устройства.
 
+## Обновление relay
+
+В админ-панели на странице **Настройки** есть карточка «Обновление».
+Кнопка «Обновить relay» ставит задание, а привилегированный systemd-юнит
+скачивает последний релиз с GitHub, сверяет SHA-256, делает бэкап
+`/opt/lm-relay/lm-relay`, заменяет бинарник, перезапускает `lm-relay` и
+проверяет `/healthz`. Если проверка не прошла — откатывается на бэкап.
+
+Сам relay работает без root и с `ProtectSystem=strict`, поэтому замена
+бинарника вынесена в отдельный юнит. Установка на сервере:
+
+```bash
+sudo deploy/install-update.sh
+```
+
+Скрипт кладёт `lm-relay-update` в `/usr/local/sbin`, юниты
+`lm-relay-update.path` и `lm-relay-update.service` — в `/etc/systemd/system`,
+включает path-юнит и готовит `/var/lib/lm-relay`.
+
+Добавьте в `/etc/lm-relay/relay.json` и перезапустите relay:
+
+```json
+"update_request_file": "/var/lib/lm-relay/update.request",
+"update_status_file": "/var/lib/lm-relay/update.status"
+```
+
+Пока пути не заданы или `update_enabled` равен `false`, кнопка скрыта.
+Результат последнего обновления показывается в карточке из status-файла.
+Переменные окружения скрипта: `LM_RELAY_UPDATE_REPO`, `_SERVICE`, `_BINARY`,
+`_REQUEST`, `_STATUS`, `_HEALTH`, `_LOG`.
+
 ## Конфигурация relay
 
 | Поле | По умолчанию | Смысл |
@@ -399,6 +430,9 @@ relay всё равно видит только факт подключения 
 | `admin_user` / `admin_password` | `admin` / генерируется | первый администратор |
 | `allow_enrollment` | `true` | разрешить автоматическую привязку устройств |
 | `max_devices_per_user` | 5 | лимит устройств на аккаунт |
+| `update_enabled` | `false` без пути | включить кнопку самообновления |
+| `update_request_file` | — | файл-триггер для path-юнита |
+| `update_status_file` | — | результат последнего обновления |
 | `sync_max_blob_bytes` | 16 МиБ | максимальный размер зашифрованного вложения |
 | `sync_max_bytes` | 1 ГиБ | общий лимит вложений синхронизации на аккаунт |
 | `devices.<id>.agent_secret` | — | секрет агента, ≥16 байт |
