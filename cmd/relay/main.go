@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/relay"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/relay"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
 )
 
 func main() {

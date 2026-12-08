@@ -1,4 +1,4 @@
-module github.com/creator-mine/lm-chat/tools/lm-relay
+module github.com/lumen-bridge/lumen-bridge-relay
 
 go 1.26.0
 

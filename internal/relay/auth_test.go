@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/agent"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/relay"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/agent"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/relay"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
 )
 
 func newStoredRelay(t *testing.T) (*store.Store, *httptest.Server, *store.User, *store.Device) {

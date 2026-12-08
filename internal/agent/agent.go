@@ -24,9 +24,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/e2e"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/tunnel"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/e2e"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/protocol"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/tunnel"
 )
 
 const maxStreams = 64

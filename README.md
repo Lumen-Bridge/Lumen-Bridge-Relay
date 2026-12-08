@@ -1,12 +1,12 @@
-# lm-relay
+# Lumen Bridge Relay
 
-Небольшой relay для LM Chat: агент на машине с LM Studio открывает исходящее
+Небольшой relay для Lumen Bridge: агент на машине с LM Studio открывает исходящее
 WebSocket-соединение, а relay на VPS мультиплексирует в него HTTP-запросы
 приложения. Входящие порты дома не открываются, NAT и CGNAT не мешают.
 
 ```text
 телефон/ПК                     VPS                         дом с LM Studio
-LM Chat ── HTTPS/SSE ──▶ nginx (TLS) ──▶ relay ◀── WSS ── agent
+Lumen Bridge ── HTTPS/SSE ──▶ nginx (TLS) ──▶ relay ◀── WSS ── agent
                                        :8787              ├─ 1234 LM Studio
                                                           ├─ 1235 мост
                                                           └─ 1236 плагин
@@ -44,7 +44,7 @@ Relay 0.3 добавляет SQLite, аккаунты, автоматическ�
 2. Запустите relay. В stderr появятся адрес панели и пароль администратора:
    `LM Relay panel: https://lm.example.com/<random>/panel`.
 3. Войдите в панель и создайте пользователя.
-4. В LM Chat: **Аккаунт relay → Подключить сервер**, скопируйте одноразовый
+4. В Lumen Bridge: **Аккаунт relay → Подключить сервер**, скопируйте одноразовый
    код. На компьютере с LM Studio выполните привязку:
 
    ```bash
@@ -59,7 +59,7 @@ Relay 0.3 добавляет SQLite, аккаунты, автоматическ�
    сохраняется. Агент создаёт устройство, записывает `device_id` и `agent_secret`
    с правами `0600` и подключается сам. На Windows привязку и автозапуск делает
    `deploy\windows\install-agent.ps1` (см. раздел «Агент рядом с LM Studio»).
-5. В LM Chat: **Настройки → Аккаунт relay** → адрес, логин и пароль. Устройства
+5. В Lumen Bridge: **Настройки → Аккаунт relay** → адрес, логин и пароль. Устройства
    появятся в списке серверов автоматически в смешанном режиме.
 
 Владелец может открыть сервер другим клиентам через LM Computer-плагин:
@@ -86,10 +86,22 @@ lm-relay-agent enroll ... -lmstudio-token <токен>
 `~/.config/lm-computer/token.txt` и подставляет его локально.
 
 
+## Репозитории
+
+| Репозиторий | Что внутри |
+|---|---|
+| [Lumen-Bridge-CB](https://github.com/Lumen-Bridge/Lumen-Bridge-CB) | приложение, панель Colibri Control, документация |
+| [Lumen-Bridge-App](https://github.com/Lumen-Bridge/Lumen-Bridge-App) | релизы APK, EXE и Linux |
+| **Lumen-Bridge-Relay** | relay, агент, deploy-скрипты и их релизы |
+
+Готовые бинарники relay и агента лежат в
+[Releases](https://github.com/Lumen-Bridge/Lumen-Bridge-Relay/releases).
+
 ## Сборка
 
 ```bash
-cd tools/lm-relay
+git clone https://github.com/Lumen-Bridge/Lumen-Bridge-Relay.git
+cd Lumen-Bridge-Relay
 go build ./cmd/relay ./cmd/agent
 go test ./...
 ```
@@ -153,7 +165,7 @@ Relay слушает `127.0.0.1:8787`; наружу его публикует ng
 Windows:
 
 ```powershell
-.\tools\lm-relay\deploy\deploy-relay.ps1 `
+.\deploy\deploy-relay.ps1 `
   -Server 87.120.165.9 `
   -KeyPath ~\.ssh\shorkey_deploy
 ```
@@ -161,7 +173,7 @@ Windows:
 Linux/macOS:
 
 ```bash
-tools/lm-relay/deploy/deploy-relay.sh \
+deploy/deploy-relay.sh \
   --server 87.120.165.9 \
   --key ~/.ssh/shorkey_deploy
 ```
@@ -248,7 +260,7 @@ systemctl --user enable --now lm-relay-agent
 создаётся в приложении: **Аккаунт relay → Подключить сервер**.
 
 ```powershell
-cd tools\lm-relay
+cd Lumen-Bridge-Relay
 .\deploy\windows\install-agent.ps1 `
   -AgentPath .\agent.exe `
   -Relay https://lm.example.com `
@@ -272,7 +284,7 @@ cd tools\lm-relay
 только зарегистрировать задачу без запуска — `-NoStart`. Удалить задачу:
 `.\deploy\windows\uninstall-agent.ps1`. Задача работает в сеансе пользователя —
 так же, как LM Studio. Подробнее: вики
-[«Аккаунты relay»](https://github.com/creator-mine/lm-chat/wiki/Accounts).
+[«Аккаунты relay»](https://github.com/Lumen-Bridge/Lumen-Bridge-CB/wiki/Accounts).
 
 ## Проверка
 
@@ -280,7 +292,7 @@ cd tools\lm-relay
 
 ```bash
 RELAY=https://lm.example.com TOKEN=...access_token... DEVICE=home-pc \
-  bash tools/lm-relay/smoke.sh
+  bash smoke.sh
 ```
 
 С `MODEL=...` скрипт дополнительно проверяет потоковый чат. Ручные запросы:

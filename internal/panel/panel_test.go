@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/panel"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/panel"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
 )
 
 type fixture struct {

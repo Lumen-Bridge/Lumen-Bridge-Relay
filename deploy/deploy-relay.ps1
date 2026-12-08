@@ -42,7 +42,7 @@ foreach ($value in @($RemoteDir, $Service, $DbPath, $BackupDir, $HealthUrl)) {
 }
 
 $relayRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$repoRoot = (Resolve-Path (Join-Path $relayRoot '..\..')).Path
+$repoRoot = $relayRoot
 if ([string]::IsNullOrWhiteSpace($Binary)) {
   $Binary = Join-Path $repoRoot 'dist/lm-relay-linux-amd64'
 }

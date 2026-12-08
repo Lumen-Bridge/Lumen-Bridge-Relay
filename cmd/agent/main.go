@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/agent"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/agent"
 	"golang.org/x/term"
 )
 

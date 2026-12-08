@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
 )
 
 func getDevices(t *testing.T, url, token string) []byte {

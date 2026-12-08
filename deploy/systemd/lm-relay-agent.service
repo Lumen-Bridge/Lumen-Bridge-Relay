@@ -1,6 +1,6 @@
 [Unit]
 Description=LM Chat relay agent
-Documentation=https://github.com/creator-mine/lm-chat
+Documentation=https://github.com/Lumen-Bridge/Lumen-Bridge-Relay
 After=network-online.target
 Wants=network-online.target
 

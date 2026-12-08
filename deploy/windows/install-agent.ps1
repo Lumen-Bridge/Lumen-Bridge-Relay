@@ -3,7 +3,7 @@
 # LM Studio itself runs in the user session, so a per-user scheduled task is
 # enough; no Windows service or administrator rights are required.
 #
-# Pairing-code flow (the code is created in LM Chat: Аккаунт relay →
+# Pairing-code flow (the code is created in Lumen Bridge: Аккаунт relay →
 # Подключить сервер):
 #   .\install-agent.ps1 -AgentPath .\agent.exe `
 #       -Relay https://lm.example.com -Code K7M4-P9QX
@@ -147,7 +147,7 @@ Register-ScheduledTask `
     -Trigger $trigger `
     -Settings $settings `
     -Principal $principal `
-    -Description "LM Chat relay agent for LM Studio" `
+    -Description "Lumen Bridge relay agent for LM Studio" `
     -Force | Out-Null
 
 if (-not $NoStart) {

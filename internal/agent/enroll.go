@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/e2e"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/e2e"
 )
 
 // EnrollOptions configures one-time device enrollment.

@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/agent"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/e2e"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/relay"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/agent"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/e2e"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/protocol"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/relay"
 )
 
 const (

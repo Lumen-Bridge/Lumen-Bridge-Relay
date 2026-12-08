@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: relay-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build relay and agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Resolve versions
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          relay="$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/relay/server.go | head -1)"
+          agent="$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/agent/agent.go | head -1)"
+          test -n "$relay"
+          test -n "$agent"
+          echo "relay=$relay" >> "$GITHUB_OUTPUT"
+          echo "agent=$agent" >> "$GITHUB_OUTPUT"
+
+      - name: Build binaries
+        shell: bash
+        env:
+          RELAY_VERSION: ${{ steps.versions.outputs.relay }}
+          AGENT_VERSION: ${{ steps.versions.outputs.agent }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          export CGO_ENABLED=0
+          go build -trimpath -ldflags "-s -w" -o "dist/lm-relay-${RELAY_VERSION}-linux-amd64" ./cmd/relay
+          go build -trimpath -ldflags "-s -w" -o "dist/lm-relay-agent-${AGENT_VERSION}-linux-amd64" ./cmd/agent
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
+            -o "dist/lm-relay-agent-${AGENT_VERSION}-windows-amd64.exe" ./cmd/agent
+
+      - name: Collect deploy files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp deploy/deploy-relay.sh deploy/deploy-relay.ps1 \
+             deploy/remote-install.sh deploy/windows/install-agent.ps1 \
+             deploy/windows/uninstall-agent.ps1 \
+             relay.example.json agent.example.json dist/
+          ( cd dist && sha256sum * > SHA256SUMS )
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            --title "Lumen Bridge Relay $TAG" \
+            --notes "Relay and agent binaries. See README.md for deployment." \
+            dist/*

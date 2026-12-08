@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/panel"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/tunnel"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/panel"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/protocol"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/tunnel"
 )
 
 // Server is the public relay HTTP handler.

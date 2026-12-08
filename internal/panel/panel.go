@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
 )
 
 const pageSize = 25

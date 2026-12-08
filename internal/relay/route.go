@@ -3,7 +3,7 @@ package relay
 import (
 	"strings"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/protocol"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/protocol"
 )
 
 // routeService maps a public path to the local service that serves it.

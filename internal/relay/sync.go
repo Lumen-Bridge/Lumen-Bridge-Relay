@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/creator-mine/lm-chat/tools/lm-relay/internal/store"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
 )
 
 const (

@@ -2,7 +2,7 @@
 # Builds the relay for linux/amd64 and deploys it over SSH.
 #
 # Usage:
-#   tools/lm-relay/deploy/deploy-relay.sh --server relay.example.com --key ~/.ssh/deploy
+#   deploy/deploy-relay.sh --server relay.example.com --key ~/.ssh/deploy
 #
 # The remote installer stops the service, backs up the binary and SQLite
 # database, installs the new binary, restarts the service and checks /healthz.
@@ -10,7 +10,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 relay_root="$(cd "$script_dir/.." && pwd)"
-repo_root="$(cd "$relay_root/../.." && pwd)"
+repo_root="$relay_root"
 
 server="${LM_RELAY_SERVER:-}"
 user="${LM_RELAY_USER:-root}"

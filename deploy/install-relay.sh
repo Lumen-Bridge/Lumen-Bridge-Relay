@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Installs the LM Chat relay on an Ubuntu/Debian VPS.
+# Installs the Lumen Bridge relay on an Ubuntu/Debian VPS.
 #
 # It builds the relay from this repository, creates a system user, writes
 # /etc/lm-relay/relay.json, installs a systemd unit, configures nginx and
@@ -162,8 +162,8 @@ fi
 info "Writing systemd unit…"
 cat >/etc/systemd/system/lm-relay.service <<'UNIT'
 [Unit]
-Description=LM Chat relay
-Documentation=https://github.com/creator-mine/lm-chat
+Description=Lumen Bridge relay
+Documentation=https://github.com/Lumen-Bridge/Lumen-Bridge-Relay
 After=network-online.target
 Wants=network-online.target
 
