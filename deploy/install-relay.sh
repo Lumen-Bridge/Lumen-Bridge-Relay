@@ -163,7 +163,7 @@ info "Writing systemd unit…"
 cat >/etc/systemd/system/lm-relay.service <<'UNIT'
 [Unit]
 Description=LM Chat relay
-Documentation=https://github.com/ShorkAlartim/Colib-LMChat
+Documentation=https://github.com/creator-mine/lm-chat
 After=network-online.target
 Wants=network-online.target
 
