@@ -284,6 +284,158 @@ function renderIdentity() {
       <span class="value">E2E включён, отключить нельзя</span></div>`;
 }
 
+// ------------------------------------------------------------------ update
+
+const PHASE_LABELS = {
+  starting: 'Подготовка',
+  downloading: 'Скачивание',
+  verifying: 'Проверка',
+  installing: 'Установка',
+  restarting: 'Перезапуск',
+  done: 'Готово',
+  error: 'Ошибка',
+};
+const RUNNING_PHASES = ['starting', 'downloading', 'verifying', 'installing', 'restarting'];
+let updatePolling = null;
+let updateStartVersion = null;
+
+async function loadUpdate() {
+  try {
+    renderUpdate(await api('/api/update'));
+  } catch (error) {
+    showError($('update-error'), error.message);
+  }
+}
+
+function renderUpdate(data) {
+  if (updateStartVersion === null) {
+    updateStartVersion = data.current;
+  }
+  const running = RUNNING_PHASES.includes(data.phase);
+  const lines = [
+    item('Текущая версия', escapeHTML(data.current)),
+    item('Последняя версия', escapeHTML(data.latest || 'не проверялась')),
+  ];
+  if (data.last_version) {
+    lines.push(item('Обновлено', `${escapeHTML(data.last_version)} · ${formatTime(data.last_at)}`));
+  }
+  $('update-info').innerHTML = lines.join('');
+
+  $('update-check').disabled = running;
+  $('update-apply').disabled = running;
+  if (running) {
+    $('update-apply').classList.add('hidden');
+  } else if (data.available) {
+    $('update-apply').classList.remove('hidden');
+    $('update-apply').textContent = `Обновить до ${data.latest}`;
+  } else {
+    $('update-apply').classList.add('hidden');
+  }
+  if (!running && data.latest && !data.available) {
+    $('update-check').textContent = 'Проверить снова';
+  } else {
+    $('update-check').textContent = 'Проверить обновления';
+  }
+  showError($('update-error'), data.error || '');
+
+  if (!running && data.current !== updateStartVersion) {
+    const label = `Агент обновлён до ${data.current}`;
+    updateStartVersion = data.current;
+    showTaskbar(label, 100, false);
+    setTimeout(hideTaskbar, 3500);
+    refreshStatus();
+  } else {
+    renderTaskbar(data, running);
+  }
+  if (running) startUpdatePolling();
+}
+
+function renderTaskbar(data, running) {
+  const bar = $('taskbar');
+  if (!running) {
+    if (data.phase === 'done') {
+      showTaskbar('Готово', 100, false);
+      setTimeout(hideTaskbar, 2500);
+    } else {
+      hideTaskbar();
+    }
+    return;
+  }
+  showTaskbar(PHASE_LABELS[data.phase] || 'Обновление агента', data.percent, data.percent < 0);
+}
+
+function showTaskbar(label, percent, indeterminate) {
+  const bar = $('taskbar');
+  const fill = $('taskbar-fill');
+  bar.classList.remove('hidden');
+  $('taskbar-label').textContent = label;
+  if (indeterminate) {
+    fill.classList.add('indeterminate');
+    fill.style.width = '';
+    $('taskbar-percent').textContent = '';
+    return;
+  }
+  fill.classList.remove('indeterminate');
+  fill.style.width = `${percent}%`;
+  $('taskbar-percent').textContent = `${Math.max(0, percent)}%`;
+}
+
+function hideTaskbar() {
+  $('taskbar').classList.add('hidden');
+}
+
+function startUpdatePolling() {
+  if (updatePolling) return;
+  let attempts = 0;
+  updatePolling = setInterval(async () => {
+    attempts += 1;
+    if (attempts > 90) {
+      stopUpdatePolling();
+      return;
+    }
+    try {
+      const data = await api('/api/update');
+      renderUpdate(data);
+      if (!RUNNING_PHASES.includes(data.phase)) {
+        stopUpdatePolling();
+      }
+    } catch {
+      showTaskbar('Перезапуск агента…', 0, true);
+    }
+  }, 800);
+}
+
+function stopUpdatePolling() {
+  if (updatePolling) {
+    clearInterval(updatePolling);
+    updatePolling = null;
+  }
+}
+
+async function checkUpdate() {
+  $('update-check').disabled = true;
+  showError($('update-error'), '');
+  try {
+    renderUpdate(await api('/api/update/check', { method: 'POST', body: {} }));
+  } catch (error) {
+    showError($('update-error'), error.message);
+  } finally {
+    $('update-check').disabled = false;
+  }
+}
+
+async function applyUpdate() {
+  $('update-apply').disabled = true;
+  showError($('update-error'), '');
+  try {
+    renderUpdate(await api('/api/update/apply', { method: 'POST', body: {} }));
+    startUpdatePolling();
+  } catch (error) {
+    showError($('update-error'), error.message);
+    $('update-apply').disabled = false;
+  }
+}
+
 // --------------------------------------------------------------------- boot
 
 function switchTab(name) {
@@ -305,6 +457,8 @@ function boot() {
   });
   $('access-save').addEventListener('click', saveAccess);
   $('models-refresh').addEventListener('click', loadModels);
+  $('update-check').addEventListener('click', checkUpdate);
+  $('update-apply').addEventListener('click', applyUpdate);
   $('reconnect').addEventListener('click', async () => {
     try {
       await api('/api/reconnect', { method: 'POST', body: {} });
@@ -352,6 +506,7 @@ function boot() {
   });
 
   refreshStatus();
+  loadUpdate();
   setInterval(refreshStatus, 5000);
   const hash = location.hash.replace('#', '');
   if (['overview', 'access', 'models', 'connect'].includes(hash)) switchTab(hash);

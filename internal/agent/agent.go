@@ -34,7 +34,7 @@ import (
 const maxStreams = 64
 
 // Version is reported during enrollment and in the agent metadata header.
-const Version = "0.5.0"
+const Version = "0.5.1"
 
 // agentMaxBody bounds the decrypted E2E request body that the agent buffers
 // before it answers. It matches the relay's default max_body_bytes.

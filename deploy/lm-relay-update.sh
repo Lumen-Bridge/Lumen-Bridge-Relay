@@ -24,15 +24,15 @@ status() {
   echo "$*"
 }
 
-echo "=== $(date -Is) update requested"
-status "starting"
+echo "=== $(date -Is) запрос на обновление"
+status "начало"
 
 # Remove the trigger first so the path unit cannot loop on failures.
 rm -f "$REQUEST"
 
 exec 9>"$(dirname "$STATUS")/update.lock"
 if ! flock -n 9; then
-  status "another update is already running"
+  status "обновление уже выполняется"
   exit 0
 fi
 
@@ -41,7 +41,7 @@ CURL=(curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 3)
 json="$("${CURL[@]}" -H 'User-Agent: lm-relay-updater' "$api")"
 tag="$(printf '%s' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 if [ -z "$tag" ]; then
-  status "could not read the latest release tag"
+  status "не удалось прочитать тег последнего релиза"
   exit 1
 fi
 version="${tag#v}"
@@ -52,26 +52,26 @@ sums_url="https://github.com/$REPO/releases/download/$tag/SHA256SUMS"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 if ! "${CURL[@]}" -o "$tmp/relay" "$url"; then
-  status "could not download $asset"
+  status "не удалось скачать $asset"
   exit 1
 fi
 if ! "${CURL[@]}" -o "$tmp/SHA256SUMS" "$sums_url"; then
-  status "could not download SHA256SUMS for $tag"
+  status "не удалось скачать SHA256SUMS для $tag"
   exit 1
 fi
 expected="$(awk -v name="$asset" '$2==name{print $1}' "$tmp/SHA256SUMS")"
 if [ -z "$expected" ]; then
-  status "checksum for $asset is missing"
+  status "в SHA256SUMS нет записи для $asset"
   exit 1
 fi
 actual="$(sha256sum "$tmp/relay" | cut -d' ' -f1)"
 if [ "$expected" != "$actual" ]; then
-  status "checksum mismatch: expected $expected, got $actual"
+  status "контрольная сумма не совпала: ожидалась $expected, получена $actual"
   exit 1
 fi
 
 if cmp -s "$tmp/relay" "$BINARY"; then
-  status "already running $version"
+  status "уже установлена $version"
   exit 0
 fi
 
@@ -91,11 +91,11 @@ for _ in $(seq 1 20); do
 done
 
 if [ "$healthy" = 1 ]; then
-  status "updated to $version (backup $(basename "$backup"))"
+  status "обновлено до $version (бэкап $(basename "$backup"))"
   exit 0
 fi
 
-status "update to $version failed health check, rolling back"
+status "обновление до $version не прошло проверку, откат"
 cp -p "$backup" "$BINARY"
 systemctl restart "$SERVICE"
 exit 1

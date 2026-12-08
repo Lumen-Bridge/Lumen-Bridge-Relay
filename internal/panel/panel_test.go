@@ -167,10 +167,20 @@ func TestPanelTriggersUpdate(t *testing.T) {
 	dir := t.TempDir()
 	request := filepath.Join(dir, "update.request")
 	status := filepath.Join(dir, "update.status")
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"tag_name":"v9.9.9"}`))
+	}))
+	t.Cleanup(github.Close)
 	f := newFixtureWith(t, func(cfg *panel.Config) {
 		cfg.UpdateEnabled = true
 		cfg.UpdateRequestFile = request
 		cfg.UpdateStatusFile = status
+		cfg.UpdateRepo = "test/repo"
+		cfg.UpdateAPI = github.URL
 	})
 	if err := os.WriteFile(status, []byte("2026-12-08T10:00:00Z updated to 0.6.0\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -181,7 +191,7 @@ func TestPanelTriggersUpdate(t *testing.T) {
 		t.Fatalf("settings = %d", page.Code)
 	}
 	body := page.Body.String()
-	if !strings.Contains(body, "Обновить relay") || !strings.Contains(body, "updated to 0.6.0") {
+	if !strings.Contains(body, "Обновить до 9.9.9") || !strings.Contains(body, "updated to 0.6.0") {
 		t.Fatalf("update card missing: %s", body)
 	}
 
@@ -202,6 +212,41 @@ func TestPanelTriggersUpdate(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "admin") {
 		t.Fatalf("request payload: %s", data)
+	}
+}
+
+func TestPanelDoesNotOfferCurrentVersion(t *testing.T) {
+	dir := t.TempDir()
+	request := filepath.Join(dir, "update.request")
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"tag_name":"v0.3.1"}`))
+	}))
+	t.Cleanup(github.Close)
+	f := newFixtureWith(t, func(cfg *panel.Config) {
+		cfg.UpdateEnabled = true
+		cfg.UpdateRequestFile = request
+		cfg.UpdateRepo = "test/repo"
+		cfg.UpdateAPI = github.URL
+	})
+
+	page := f.get(t, f.basePath+"/settings", true)
+	body := page.Body.String()
+	if strings.Contains(body, "Обновить до") {
+		t.Fatalf("button offered for the current version: %s", body)
+	}
+	if !strings.Contains(body, "Установлена последняя версия") {
+		t.Fatalf("up-to-date badge missing: %s", body)
+	}
+
+	rec := f.post(t, f.basePath+"/update", nil, true)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("update = %d", rec.Code)
+	}
+	if location := rec.Header().Get("Location"); !strings.Contains(location, "notice=") {
+		t.Fatalf("missing notice redirect: %q", location)
+	}
+	if _, err := os.Stat(request); err == nil {
+		t.Fatal("request file was written for the current version")
 	}
 }
 

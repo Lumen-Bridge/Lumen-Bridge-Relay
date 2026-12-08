@@ -89,6 +89,7 @@ type Config struct {
 	UpdateEnabled     *bool  `json:"update_enabled,omitempty"`
 	UpdateRequestFile string `json:"update_request_file"`
 	UpdateStatusFile  string `json:"update_status_file"`
+	UpdateRepo        string `json:"update_repo"`
 }
 
 // LoadConfig reads, defaults and validates a relay configuration.
@@ -162,6 +163,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.PanelPath != "" {
 		c.PanelPath = "/" + strings.Trim(c.PanelPath, "/")
+	}
+	if strings.TrimSpace(c.UpdateRepo) == "" {
+		c.UpdateRepo = "Lumen-Bridge/Lumen-Bridge-Relay"
 	}
 }
 

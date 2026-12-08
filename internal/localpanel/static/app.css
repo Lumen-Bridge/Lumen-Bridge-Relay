@@ -183,6 +183,49 @@ td code, .kv code { background: var(--panel-2); padding: 2px 6px; border-radius:
 
 footer { max-width: 1080px; margin: 28px auto 0; font-size: 13px; }
 
+.taskbar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  width: min(720px, calc(100vw - 32px));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: #171c26;
+  border: 1px solid #2d3749;
+  border-radius: 12px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  z-index: 10;
+}
+
+.taskbar-label { min-width: 150px; font-size: 13px; color: var(--text); }
+.taskbar-percent { min-width: 42px; text-align: right; font-size: 12px; color: var(--muted); }
+.taskbar-bar {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: #0b0e14;
+  overflow: hidden;
+}
+#taskbar-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6ea8fe, #4cc38a);
+  transition: width 0.25s ease;
+}
+#taskbar-fill.indeterminate {
+  width: 35% !important;
+  animation: taskbar-slide 1.1s ease-in-out infinite;
+}
+@keyframes taskbar-slide {
+  0% { margin-left: -35%; }
+  100% { margin-left: 100%; }
+}
+
+
 @media (max-width: 640px) {
   body { padding: 0 14px 36px; }
   .top { flex-direction: column; align-items: flex-start; }

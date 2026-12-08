@@ -3,6 +3,7 @@
 package panel
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -131,6 +132,8 @@ type Config struct {
 	UpdateEnabled     bool
 	UpdateRequestFile string
 	UpdateStatusFile  string
+	UpdateRepo        string
+	UpdateAPI         string
 }
 
 // Server is the panel HTTP handler.
@@ -143,6 +146,11 @@ type Server struct {
 	startedAt time.Time
 	loginMu   sync.Mutex
 	attempts  map[string]loginAttempt
+
+	updateMu        sync.Mutex
+	updateCheckedAt time.Time
+	updateLatest    string
+	updateCheckErr  string
 }
 
 type loginAttempt struct {
@@ -534,6 +542,15 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	data.EnrollmentEnabled = s.cfg.EnrollmentEnabled
 	data.UpdateEnabled = s.cfg.UpdateEnabled && strings.TrimSpace(s.cfg.UpdateRequestFile) != ""
 	data.UpdateStatus = readUpdateStatus(s.cfg.UpdateStatusFile)
+	if data.UpdateEnabled {
+		latest, err := s.latestRelease(r.URL.Query().Get("check") == "1")
+		data.UpdateLatest = latest
+		if err != nil {
+			data.UpdateCheckError = err.Error()
+		} else if latest != "" {
+			data.UpdateAvailable = compareVersions(latest, s.cfg.Version) > 0
+		}
+	}
 	data.Stats = statsFor(s.rows(devices), users, tokenCounts, 0)
 	data.ActiveAdmins = activeAdmins(users)
 	data.Notice = r.URL.Query().Get("notice")
@@ -553,6 +570,15 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "", "самообновление не настроено", fallback)
 		return
 	}
+	latest, err := s.latestRelease(false)
+	if err != nil {
+		s.redirect(w, r, "", "не удалось проверить обновления: "+err.Error(), fallback)
+		return
+	}
+	if latest != "" && compareVersions(latest, s.cfg.Version) <= 0 {
+		s.redirect(w, r, "Установлена последняя версия "+s.cfg.Version, "", fallback)
+		return
+	}
 	payload := fmt.Sprintf("requested by %s at %s\n",
 		user.Username, time.Now().UTC().Format(time.RFC3339))
 	if err := os.WriteFile(s.cfg.UpdateRequestFile, []byte(payload), 0o644); err != nil {
@@ -564,6 +590,110 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r,
 		"Обновление запущено. Relay перезапустится, панель вернётся через несколько секунд.",
 		"", fallback)
+}
+
+// latestRelease returns the newest published relay tag. Results are cached for
+// five minutes so opening the settings page does not burn the GitHub rate
+// limit.
+func (s *Server) latestRelease(force bool) (string, error) {
+	if !s.cfg.UpdateEnabled {
+		return "", nil
+	}
+	s.updateMu.Lock()
+	if !force && !s.updateCheckedAt.IsZero() && time.Since(s.updateCheckedAt) < 5*time.Minute {
+		latest, checkErr := s.updateLatest, s.updateCheckErr
+		s.updateMu.Unlock()
+		if checkErr != "" {
+			return latest, errors.New(checkErr)
+		}
+		return latest, nil
+	}
+	s.updateMu.Unlock()
+
+	repo := strings.TrimSpace(s.cfg.UpdateRepo)
+	if repo == "" {
+		repo = "Lumen-Bridge/Lumen-Bridge-Relay"
+	}
+	apiBase := strings.TrimSpace(s.cfg.UpdateAPI)
+	if apiBase == "" {
+		apiBase = "https://api.github.com"
+	}
+	endpoint := strings.TrimRight(apiBase, "/") + "/repos/" + repo + "/releases/latest"
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("User-Agent", "lm-relay-panel/"+s.cfg.Version)
+	request.Header.Set("Accept", "application/vnd.github+json")
+	client := &http.Client{Timeout: 10 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		err = fmt.Errorf("GitHub API: %w", err)
+	} else {
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			err = fmt.Errorf("GitHub API ответил %d", response.StatusCode)
+		} else {
+			var payload struct {
+				TagName string `json:"tag_name"`
+			}
+			if decodeErr := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&payload); decodeErr != nil {
+				err = fmt.Errorf("release JSON: %w", decodeErr)
+			} else {
+				latest := strings.TrimPrefix(strings.TrimSpace(payload.TagName), "v")
+				if latest == "" {
+					err = errors.New("GitHub не вернул тег релиза")
+				} else {
+					s.updateMu.Lock()
+					s.updateCheckedAt = time.Now()
+					s.updateLatest = latest
+					s.updateCheckErr = ""
+					s.updateMu.Unlock()
+					return latest, nil
+				}
+			}
+		}
+	}
+
+	s.updateMu.Lock()
+	s.updateCheckedAt = time.Now()
+	s.updateCheckErr = err.Error()
+	s.updateMu.Unlock()
+	return "", err
+}
+
+func compareVersions(a, b string) int {
+	split := func(value string) []int {
+		parts := strings.Split(strings.TrimPrefix(value, "v"), ".")
+		out := make([]int, 0, len(parts))
+		for _, part := range parts {
+			number, parseErr := strconv.Atoi(part)
+			if parseErr != nil {
+				break
+			}
+			out = append(out, number)
+		}
+		return out
+	}
+	left, right := split(a), split(b)
+	for i := 0; i < len(left) || i < len(right); i++ {
+		var x, y int
+		if i < len(left) {
+			x = left[i]
+		}
+		if i < len(right) {
+			y = right[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 func readUpdateStatus(path string) string {
@@ -1489,6 +1619,9 @@ type pageData struct {
 	EnrollmentEnabled bool
 	UpdateEnabled     bool
 	UpdateStatus      string
+	UpdateLatest      string
+	UpdateAvailable   bool
+	UpdateCheckError  string
 	Secret            string
 	SecretTitle       string
 	SecretHint        string

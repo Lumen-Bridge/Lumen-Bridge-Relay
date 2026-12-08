@@ -45,6 +45,15 @@ type Server struct {
 	client     *http.Client
 	jobs       *jobStore
 	started    time.Time
+
+	updateMu  sync.Mutex
+	update    updateState
+	release   releaseAsset
+	execPath  string
+	stateDir  string
+	installFn func(newPath, exe string) error
+	restartFn func(newPath, exe string)
+	updateAPI string
 }
 
 // New builds the panel around a running agent.
@@ -61,7 +70,7 @@ func New(runner *agent.Agent, configPath string, logger *slog.Logger) (*Server, 
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	server := &Server{
 		agent:      runner,
 		configPath: configPath,
 		log:        logger,
@@ -69,7 +78,16 @@ func New(runner *agent.Agent, configPath string, logger *slog.Logger) (*Server, 
 		client:     client,
 		jobs:       newJobs(),
 		started:    time.Now(),
-	}, nil
+	}
+	server.execPath, _ = os.Executable()
+	if configPath != "" {
+		server.stateDir = filepath.Dir(configPath)
+	}
+	server.updateAPI = "https://api.github.com/repos/" + updateRepo + "/releases/latest"
+	server.installFn = installUpdateBinary
+	server.restartFn = restartAgent
+	server.loadMarker()
+	return server, nil
 }
 
 // Run serves the panel on addr until ctx is cancelled. Only loopback addresses
@@ -121,6 +139,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/access", s.handleAccess)
 	mux.HandleFunc("/api/enroll", s.handleEnroll)
 	mux.HandleFunc("/api/reconnect", s.handleReconnect)
+	mux.HandleFunc("/api/update", s.handleUpdateStatus)
+	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/update/apply", s.handleAgentUpdate)
 	mux.HandleFunc("/api/models", s.handleModels)
 	mux.HandleFunc("/api/models/load", s.handleLoad)
 	mux.HandleFunc("/api/models/unload", s.handleUnload)

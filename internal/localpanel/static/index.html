@@ -48,6 +48,15 @@
         <p class="badge ok">E2E включён и не отключается</p>
         <div id="identity" class="kv"></div>
       </article>
+      <article class="card">
+        <h2>Обновление агента</h2>
+        <div id="update-info" class="kv"></div>
+        <div class="actions" style="margin-top:12px">
+          <button id="update-check">Проверить обновления</button>
+          <button id="update-apply" class="primary hidden">Обновить</button>
+        </div>
+        <p id="update-error" class="error hidden"></p>
+      </article>
     </div>
     <p id="last-error" class="error hidden"></p>
   </section>
@@ -152,6 +161,12 @@
 <footer class="muted">
   Панель слушает только <code>127.0.0.1</code>. Для удалённого доступа используйте SSH-туннель.
 </footer>
+
+<div id="taskbar" class="taskbar hidden" role="status" aria-live="polite">
+  <span id="taskbar-label" class="taskbar-label">Обновление агента</span>
+  <div class="taskbar-bar"><div id="taskbar-fill"></div></div>
+  <span id="taskbar-percent" class="taskbar-percent"></span>
+</div>
 
 <script src="/app.js"></script>
 </body>

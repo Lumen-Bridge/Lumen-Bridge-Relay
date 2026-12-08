@@ -833,14 +833,26 @@ const settingsPage = `{{define "content"}}
       <h2>Обновление</h2>
       <div class="kv">
         <div class="item"><div class="label">Установленная версия</div><div class="value mono">{{.Version}}</div></div>
+        {{if .UpdateLatest}}<div class="item"><div class="label">Последняя версия</div><div class="value mono">{{.UpdateLatest}}</div></div>{{end}}
         {{if .UpdateStatus}}<div class="item"><div class="label">Последнее обновление</div><div class="value mono">{{.UpdateStatus}}</div></div>{{end}}
       </div>
       {{if .UpdateEnabled}}
-      <form method="post" action="{{.Base}}/update" data-confirm="Скачать последний релиз relay, проверить SHA-256 и перезапустить службу? Панель вернётся через несколько секунд.">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <button class="primary" type="submit" style="margin-top:12px">Обновить relay</button>
-      </form>
-      <p class="muted" style="margin:10px 0 0">Агент скачивает последний релиз с GitHub, сверяет контрольную сумму и перезапускает службу. При ошибке откатывается на резервную копию.</p>
+        {{if .UpdateCheckError}}
+        <p class="error" style="margin:12px 0 0">Не удалось проверить обновления: {{.UpdateCheckError}}</p>
+        <a class="button" href="{{.Base}}/settings?check=1" style="margin-top:10px">Повторить проверку</a>
+        {{else if .UpdateAvailable}}
+        <form method="post" action="{{.Base}}/update" data-confirm="Скачать релиз {{.UpdateLatest}}, проверить SHA-256 и перезапустить службу? Панель вернётся через несколько секунд.">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button class="primary" type="submit" style="margin-top:12px">Обновить до {{.UpdateLatest}}</button>
+        </form>
+        <p class="muted" style="margin:10px 0 0">Скачивается последний релиз с GitHub, проверяется SHA-256, служба перезапускается. При ошибке — откат на резервную копию.</p>
+        {{else if .UpdateLatest}}
+        <p class="badge ok" style="margin-top:12px">Установлена последняя версия</p>
+        <a class="button" href="{{.Base}}/settings?check=1">Проверить снова</a>
+        {{else}}
+        <p class="muted" style="margin:12px 0 0">Не удалось определить последнюю версию.</p>
+        <a class="button" href="{{.Base}}/settings?check=1">Проверить обновления</a>
+        {{end}}
       {{else}}
       <p class="muted" style="margin:12px 0 0">Самообновление выключено. Установите path/service из <span class="mono">deploy/systemd</span> и укажите <span class="mono">update_request_file</span>.</p>
       {{end}}

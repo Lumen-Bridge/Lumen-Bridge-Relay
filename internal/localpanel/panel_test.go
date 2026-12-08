@@ -3,7 +3,10 @@ package localpanel
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -223,5 +226,136 @@ func TestRelayHTTPBase(t *testing.T) {
 	}
 	if _, err := relayHTTPBase("ftp://example.com"); err == nil {
 		t.Fatal("unsupported scheme accepted")
+	}
+}
+
+func TestAgentSelfUpdateReplacesBinary(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "lm-relay-agent")
+	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newBinary := []byte("new-binary-" + agent.Version)
+	assetName := fmt.Sprintf("lm-relay-agent-9.9.9-%s-%s", runtime.GOOS, runtime.GOARCH)
+	if runtime.GOOS == "windows" {
+		assetName += ".exe"
+	}
+	sum := sha256.Sum256(newBinary)
+	sums := hex.EncodeToString(sum[:]) + "  " + assetName + "\n"
+
+	var release *httptest.Server
+	release = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest":
+			fmt.Fprintf(w, `{"tag_name":"v9.9.9","assets":[{"name":%q,"browser_download_url":"%s/asset"},{"name":"SHA256SUMS","browser_download_url":"%s/sums"}]}`,
+				assetName, release.URL, release.URL)
+		case "/asset":
+			_, _ = w.Write(newBinary)
+		case "/sums":
+			_, _ = w.Write([]byte(sums))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(release.Close)
+
+	panel := testPanel(t)
+	panel.execPath = exe
+	panel.updateAPI = release.URL + "/releases/latest"
+	panel.installFn = func(newPath, target string) error {
+		return os.Rename(newPath, target)
+	}
+	restarted := false
+	panel.restartFn = func(string, string) { restarted = true }
+
+	handler := panel.Handler()
+	recorder := panelRequest(t, handler, http.MethodPost, "/api/update/check", strings.NewReader("{}"), panel.token)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("check = %d %s", recorder.Code, recorder.Body.String())
+	}
+	var status updateState
+	if err := json.Unmarshal(recorder.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.Available || status.Latest != "9.9.9" {
+		t.Fatalf("unexpected check: %+v", status)
+	}
+
+	recorder = panelRequest(t, handler, http.MethodPost, "/api/update/apply", strings.NewReader("{}"), panel.token)
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("apply = %d %s", recorder.Code, recorder.Body.String())
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		recorder = panelRequest(t, handler, http.MethodGet, "/api/update", nil, "")
+		if err := json.Unmarshal(recorder.Body.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.Phase == "restarting" || status.Phase == "done" {
+			break
+		}
+		if status.Phase == "error" {
+			t.Fatalf("update failed: %s", status.Error)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("update did not finish: %+v", status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, newBinary) {
+		t.Fatalf("binary not replaced: %q", data)
+	}
+	if !restarted {
+		t.Fatal("restart was not requested")
+	}
+	if _, err := os.Stat(exe + ".bak-" + agent.Version); err != nil {
+		t.Fatalf("backup missing: %v", err)
+	}
+	if _, err := os.Stat(panel.markerPath()); err != nil {
+		t.Fatalf("marker missing: %v", err)
+	}
+}
+
+func TestAgentUpdateRejectsCurrentVersion(t *testing.T) {
+	assetName := fmt.Sprintf("lm-relay-agent-%s-%s-%s", agent.Version, runtime.GOOS, runtime.GOARCH)
+	if runtime.GOOS == "windows" {
+		assetName += ".exe"
+	}
+	var release *httptest.Server
+	release = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"tag_name":"v0.0.1","assets":[{"name":%q,"browser_download_url":"%s/asset"},{"name":"SHA256SUMS","browser_download_url":"%s/sums"}]}`,
+			assetName, release.URL, release.URL)
+	}))
+	t.Cleanup(release.Close)
+
+	panel := testPanel(t)
+	panel.updateAPI = release.URL + "/releases/latest"
+	panel.installFn = func(string, string) error { return nil }
+	panel.restartFn = func(string, string) {}
+
+	recorder := panelRequest(t, panel.Handler(), http.MethodPost, "/api/update/apply", strings.NewReader("{}"), panel.token)
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("apply current = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.7.2", "0.7.1", 1},
+		{"0.7.1", "0.7.1", 0},
+		{"0.7.0", "0.7.1", -1},
+		{"1.0.0", "0.9.9", 1},
+	}
+	for _, test := range cases {
+		if got := compareVersions(test.a, test.b); got != test.want {
+			t.Fatalf("compare(%s,%s) = %d", test.a, test.b, got)
+		}
 	}
 }

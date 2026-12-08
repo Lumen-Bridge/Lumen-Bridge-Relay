@@ -14,7 +14,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.config/lm-computer
+ReadWritePaths=%h/.config/lm-computer %h/.local/bin
 
 [Install]
 WantedBy=default.target

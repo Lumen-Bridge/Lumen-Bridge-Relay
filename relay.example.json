@@ -23,6 +23,7 @@
   "update_enabled": false,
   "update_request_file": "",
   "update_status_file": "",
+  "update_repo": "Lumen-Bridge/Lumen-Bridge-Relay",
 
   "devices": {}
 }
