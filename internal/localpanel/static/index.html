@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="panel-token" content="{{PANEL_TOKEN}}">
+  <title>Панель Lumen Bridge</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"></span>
+    <div>
+      <h1>Панель Lumen Bridge</h1>
+      <p class="muted">Локальное управление агентом · <span id="agent-version">{{VERSION}}</span></p>
+    </div>
+  </div>
+  <div class="relay-pill" id="relay-pill" data-state="unknown">
+    <span class="dot"></span><span id="relay-text">relay: проверка…</span>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-tab="overview" role="tab">Обзор</button>
+  <button class="tab" data-tab="access" role="tab">Доступ</button>
+  <button class="tab" data-tab="models" role="tab">Модели</button>
+  <button class="tab" data-tab="connect" role="tab">Подключение</button>
+</nav>
+
+<main>
+  <section id="tab-overview" class="panel">
+    <div class="grid">
+      <article class="card">
+        <h2>Relay</h2>
+        <div id="relay-detail" class="kv"></div>
+      </article>
+      <article class="card">
+        <h2>Сервисы</h2>
+        <div id="services" class="services"></div>
+      </article>
+      <article class="card">
+        <h2>Запросы</h2>
+        <div id="counters" class="kv"></div>
+      </article>
+      <article class="card">
+        <h2>Шифрование</h2>
+        <p class="badge ok">E2E включён и не отключается</p>
+        <div id="identity" class="kv"></div>
+      </article>
+    </div>
+    <p id="last-error" class="error hidden"></p>
+  </section>
+
+  <section id="tab-access" class="panel hidden">
+    <article class="card">
+      <div class="row">
+        <div>
+          <h2>Кто может пользоваться сервером</h2>
+          <p class="muted">Владелец всегда имеет доступ. Остальным нужен аккаунт relay.
+            Изменения применяются в течение десяти секунд.</p>
+        </div>
+        <button id="access-save" class="primary">Сохранить</button>
+      </div>
+      <p id="access-error" class="error hidden"></p>
+      <p id="access-ok" class="ok-text hidden">Доступ обновлён</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Пользователь</th><th>Роль</th><th>Состояние</th><th>Доступ</th></tr></thead>
+          <tbody id="access-body"><tr><td colspan="4" class="muted">Загрузка…</td></tr></tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+  <section id="tab-models" class="panel hidden">
+    <article class="card">
+      <div class="row">
+        <h2>Локальные модели</h2>
+        <button id="models-refresh">Обновить</button>
+      </div>
+      <p id="models-error" class="error hidden"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Модель</th><th>Состояние</th><th>Контекст</th><th>Квантование</th></tr></thead>
+          <tbody id="models-body"><tr><td colspan="4" class="muted">Загрузка…</td></tr></tbody>
+        </table>
+      </div>
+      <h3>Запущенные</h3>
+      <pre id="running" class="pre muted">—</pre>
+    </article>
+
+    <article class="card">
+      <h2>Загрузить модель</h2>
+      <form id="load-form" class="form">
+        <label>Модель
+          <input name="model" id="load-model" list="model-list" required placeholder="publisher/model">
+          <datalist id="model-list"></datalist>
+        </label>
+        <label>Контекст, токенов
+          <input name="context_length" type="number" min="0" step="1024" value="8192">
+        </label>
+        <label>GPU
+          <select name="gpu">
+            <option value="max">max</option>
+            <option value="off">off</option>
+            <option value="0.5">50%</option>
+            <option value="0.25">25%</option>
+            <option value="0.75">75%</option>
+          </select>
+        </label>
+        <label>TTL, секунд
+          <input name="ttl" type="number" min="0" step="60" value="0">
+        </label>
+        <div class="actions">
+          <button type="submit" class="primary">Загрузить</button>
+          <button type="button" id="estimate">Оценить память</button>
+        </div>
+      </form>
+      <p id="job-status" class="muted"></p>
+      <pre id="job-output" class="pre hidden"></pre>
+    </article>
+  </section>
+
+  <section id="tab-connect" class="panel hidden">
+    <article class="card">
+      <h2>Привязка к relay</h2>
+      <p class="muted">Создайте одноразовый код в приложении: «Аккаунт relay → Подключить сервер».</p>
+      <form id="enroll-form" class="form">
+        <label>Адрес relay
+          <input name="relay" placeholder="https://lm.example.com">
+        </label>
+        <label>Одноразовый код
+          <input name="code" placeholder="K7M4-P9QX" required>
+        </label>
+        <div class="actions">
+          <button type="submit" class="primary">Привязать</button>
+          <button type="button" id="reconnect">Переподключить</button>
+        </div>
+      </form>
+      <p id="enroll-status" class="muted"></p>
+    </article>
+
+    <article class="card">
+      <h2>Идентичность</h2>
+      <div id="identity-detail" class="kv"></div>
+      <p class="muted">Отпечаток сверяется в приложении. Закрытый ключ не покидает эту машину.</p>
+    </article>
+  </section>
+</main>
+
+<footer class="muted">
+  Панель слушает только <code>127.0.0.1</code>. Для удалённого доступа используйте SSH-туннель.
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

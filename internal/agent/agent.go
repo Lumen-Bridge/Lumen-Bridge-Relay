@@ -21,6 +21,8 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -32,7 +34,7 @@ import (
 const maxStreams = 64
 
 // Version is reported during enrollment and in the agent metadata header.
-const Version = "0.4.2"
+const Version = "0.5.0"
 
 // agentMaxBody bounds the decrypted E2E request body that the agent buffers
 // before it answers. It matches the relay's default max_body_bytes.
@@ -54,12 +56,18 @@ var hopHeaders = map[string]bool{
 
 // Agent is the outbound tunnel client.
 type Agent struct {
+	cfgMu    sync.RWMutex
 	cfg      Config
 	log      *slog.Logger
 	client   *http.Client
 	wsClient *http.Client
 	slots    chan struct{}
-	identity *e2e.Identity
+	identity atomic.Pointer[e2e.Identity]
+	stats    agentStats
+
+	reconnectMu sync.Mutex
+	reconnect   context.CancelFunc
+	reconnectCh chan struct{}
 }
 
 // New validates the configuration and builds the HTTP clients.
@@ -100,28 +108,100 @@ func New(cfg Config, logger *slog.Logger) (*Agent, error) {
 		tlsConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 
-	return &Agent{
-		cfg:      cfg,
-		log:      logger,
-		client:   &http.Client{Transport: newTransport(tlsConfig)},
-		wsClient: &http.Client{Transport: newWSTransport(tlsConfig)},
-		slots:    make(chan struct{}, maxStreams),
-		identity: identity,
-	}, nil
+	runner := &Agent{
+		cfg:         cfg,
+		log:         logger,
+		client:      &http.Client{Transport: newTransport(tlsConfig)},
+		wsClient:    &http.Client{Transport: newWSTransport(tlsConfig)},
+		slots:       make(chan struct{}, maxStreams),
+		reconnectCh: make(chan struct{}, 1),
+	}
+	runner.identity.Store(identity)
+	return runner, nil
+}
+
+// config returns a snapshot of the current configuration. The local panel may
+// replace it after enrollment, so no caller keeps a direct reference.
+func (a *Agent) config() Config {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	return a.cfg
+}
+
+// Config returns the configuration the agent is currently using.
+func (a *Agent) Config() Config {
+	return a.config()
+}
+
+// Reload applies a configuration written by the panel and restarts the relay
+// session without stopping the process. The environment can run the agent
+// under systemd or a Windows task that does not restart it on exit.
+func (a *Agent) Reload(path string) error {
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	if cfg.IdentityFile == "" {
+		identityPath, err := e2e.DefaultIdentityPath()
+		if err != nil {
+			return err
+		}
+		cfg.IdentityFile = identityPath
+	}
+	identity, err := e2e.LoadOrCreateIdentity(cfg.IdentityFile)
+	if err != nil {
+		return err
+	}
+	a.cfgMu.Lock()
+	a.cfg = cfg
+	a.cfgMu.Unlock()
+	a.identity.Store(identity)
+	a.log.Info("configuration reloaded", "device", cfg.DeviceID, "relay", cfg.RelayURL)
+	a.Reconnect()
+	return nil
+}
+
+// Reconnect drops the current WebSocket so Run dials the relay again with the
+// current configuration.
+func (a *Agent) Reconnect() {
+	select {
+	case a.reconnectCh <- struct{}{}:
+	default:
+	}
+	a.reconnectMu.Lock()
+	cancel := a.reconnect
+	a.reconnectMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *Agent) consumeReconnect() bool {
+	select {
+	case <-a.reconnectCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // metadataHeader describes the machine to the relay: instance id, version,
 // LAN endpoints for mixed mode and the E2E public key.
 func (a *Agent) metadataHeader() string {
-	local := LocalEndpoints(a.cfg, a.cfg.RelayURL)
+	cfg := a.config()
+	local := LocalEndpoints(cfg, cfg.RelayURL)
 	info := map[string]any{
-		"instance_id":    a.cfg.InstanceID,
+		"instance_id":    cfg.InstanceID,
 		"version":        Version,
 		"local":          local,
 		"e2e_public_key": a.PublicKey(),
 	}
-	if a.cfg.LMStudioToken != "" {
-		info["api_key"] = a.cfg.LMStudioToken
+	if cfg.LMStudioToken != "" {
+		info["api_key"] = cfg.LMStudioToken
 	}
 	if token := a.pluginToken(); token != "" {
 		info["plugin_token"] = token
@@ -135,18 +215,20 @@ func (a *Agent) metadataHeader() string {
 
 // PublicKey is the base64 X25519 key the app pins for E2E.
 func (a *Agent) PublicKey() string {
-	if a.identity == nil {
+	identity := a.identity.Load()
+	if identity == nil {
 		return ""
 	}
-	return a.identity.PublicKey()
+	return identity.PublicKey()
 }
 
 // Fingerprint is the grouped SHA-256 of the identity key.
 func (a *Agent) Fingerprint() string {
-	if a.identity == nil {
+	identity := a.identity.Load()
+	if identity == nil {
 		return ""
 	}
-	return a.identity.Fingerprint()
+	return identity.Fingerprint()
 }
 
 // newWSTransport bounds only the WebSocket handshake. A dead route used to
@@ -184,6 +266,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if a.consumeReconnect() {
+			a.log.Info("relay session restarted after a configuration change")
+			backoff = time.Second
+			continue
+		}
 		if time.Since(started) > 30*time.Second {
 			backoff = time.Second
 		}
@@ -203,30 +290,55 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-func (a *Agent) session(ctx context.Context) error {
+func (a *Agent) session(parent context.Context) error {
+	cfg := a.config()
+	ctx, cancel := context.WithCancel(parent)
+	a.reconnectMu.Lock()
+	a.reconnect = cancel
+	a.reconnectMu.Unlock()
+	defer func() {
+		a.reconnectMu.Lock()
+		a.reconnect = nil
+		a.reconnectMu.Unlock()
+		cancel()
+		a.stats.connectedNow(false)
+	}()
+
 	header := http.Header{}
-	header.Set("X-Device", a.cfg.DeviceID)
-	header.Set("Authorization", "Bearer "+a.cfg.AgentSecret)
+	header.Set("X-Device", cfg.DeviceID)
+	header.Set("Authorization", "Bearer "+cfg.AgentSecret)
 	if info := a.metadataHeader(); info != "" {
 		header.Set("X-Agent-Info", info)
 	}
 
-	ws, resp, err := websocket.Dial(ctx, a.cfg.RelayURL, &websocket.DialOptions{
+	ws, resp, err := websocket.Dial(ctx, cfg.RelayURL, &websocket.DialOptions{
 		HTTPHeader:      header,
 		HTTPClient:      a.wsClient,
 		CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		message := err.Error()
 		if resp != nil {
+			message = resp.Status + ": " + message
+			a.stats.fail(message)
 			return fmt.Errorf("dial relay: %s (%w)", resp.Status, err)
 		}
+		a.stats.fail(message)
 		return fmt.Errorf("dial relay: %w", err)
 	}
 
-	a.log.Info("relay connected", "url", a.cfg.RelayURL, "device", a.cfg.DeviceID)
+	a.log.Info("relay connected", "url", cfg.RelayURL, "device", cfg.DeviceID)
+	a.stats.connectedNow(true)
 	conn := tunnel.NewConn(ctx, ws, a.handleOpen)
 	<-conn.Done()
-	return conn.Err()
+	err = conn.Err()
+	if err != nil && parent.Err() == nil {
+		a.stats.fail(err.Error())
+	}
+	return err
 }
 
 func (a *Agent) handleOpen(stream *tunnel.Stream, req protocol.OpenRequest) {
@@ -240,6 +352,7 @@ func (a *Agent) handleOpen(stream *tunnel.Stream, req protocol.OpenRequest) {
 
 	started := time.Now()
 	status := 0
+	a.stats.request()
 	defer func() {
 		a.log.Info("relay request",
 			"service", req.Service,
@@ -249,85 +362,24 @@ func (a *Agent) handleOpen(stream *tunnel.Stream, req protocol.OpenRequest) {
 		)
 	}()
 
-	if req.Service == protocol.ServiceE2E {
-		status = a.handleE2E(stream)
+	// The agent only accepts end-to-end encrypted traffic. Plaintext requests
+	// through the relay would expose prompts and keys to the relay host, so
+	// they are refused instead of silently proxied.
+	if req.Service != protocol.ServiceE2E {
+		a.stats.reject()
+		status = http.StatusUpgradeRequired
+		writeAgentError(stream, status, "e2e_required")
 		return
 	}
-
-	target, err := a.target(req)
-	if err != nil {
-		if errors.Is(err, errShutdownBlocked) {
-			status = http.StatusForbidden
-			writeAgentError(stream, status, "shutdown is disabled")
-		} else {
-			status = http.StatusBadRequest
-			writeAgentError(stream, status, err.Error())
-		}
-		return
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		select {
-		case <-stream.ResetChan():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-
-	var body io.Reader
-	if req.Body {
-		body = stream.Reader()
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, target, body)
-	if err != nil {
-		status = http.StatusBadRequest
-		writeAgentError(stream, status, "invalid request")
-		return
-	}
-	a.ensureServiceAuth(httpReq, req.Service)
-	addForwardHeaders(httpReq, req.Headers)
-
-	resp, err := a.client.Do(httpReq)
-	if err != nil {
-		if ctx.Err() != nil {
-			return
-		}
-		status = http.StatusBadGateway
-		writeAgentError(stream, status, "local service unavailable")
-		return
-	}
-	defer resp.Body.Close()
-
-	status = resp.StatusCode
-	if err := stream.SendResponse(status, responseHeaders(resp.Header)); err != nil {
-		return
-	}
-
-	buf := make([]byte, protocol.MaxDataPayload)
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, err := stream.Write(buf[:n]); err != nil {
-				return
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			stream.Reset("local read failed")
-			return
-		}
-	}
-	_ = stream.CloseWrite()
+	a.stats.e2e()
+	status = a.handleE2E(stream)
 }
 
 // handleE2E decrypts one request, proxies it and encrypts the response.
 // The relay only sees opaque frames on the `e2e` service.
 func (a *Agent) handleE2E(stream *tunnel.Stream) int {
-	if a.identity == nil {
+	identity := a.identity.Load()
+	if identity == nil {
 		stream.Reset("e2e is not configured")
 		return 0
 	}
@@ -342,7 +394,7 @@ func (a *Agent) handleE2E(stream *tunnel.Stream) int {
 		stream.Reset("e2e hello failed")
 		return 0
 	}
-	session, err := e2e.NewAgentSession(a.identity, hello)
+	session, err := e2e.NewAgentSession(identity, hello)
 	if err != nil {
 		_ = sendE2EOuter(stream)
 		stream.Reset("e2e handshake failed")
@@ -489,7 +541,7 @@ func (a *Agent) ensureServiceAuth(req *http.Request, service string) {
 	var token string
 	switch service {
 	case protocol.ServiceLMStudio:
-		token = strings.TrimSpace(a.cfg.LMStudioToken)
+		token = strings.TrimSpace(a.config().LMStudioToken)
 	case protocol.ServicePlugin, protocol.ServiceBridge:
 		token = a.pluginToken()
 	default:
@@ -504,7 +556,7 @@ func (a *Agent) ensureServiceAuth(req *http.Request, service string) {
 // pluginToken reads the lm-computer token used by both the plugin and the GPU
 // bridge. It is also reported to the relay for account profiles.
 func (a *Agent) pluginToken() string {
-	path := strings.TrimSpace(a.cfg.PluginTokenFile)
+	path := strings.TrimSpace(a.config().PluginTokenFile)
 	if path == "" {
 		return ""
 	}
@@ -539,7 +591,8 @@ func addForwardHeaders(dst *http.Request, headers map[string][]string) {
 }
 
 func (a *Agent) target(req protocol.OpenRequest) (string, error) {
-	base, ok := a.cfg.Services[req.Service]
+	cfg := a.config()
+	base, ok := cfg.Services[req.Service]
 	if !ok {
 		return "", fmt.Errorf("service %q is not configured", req.Service)
 	}
@@ -556,7 +609,7 @@ func (a *Agent) target(req protocol.OpenRequest) (string, error) {
 	if u.Path == "" || path.Clean(u.Path) != u.Path {
 		return "", fmt.Errorf("invalid path")
 	}
-	if req.Service == protocol.ServicePlugin && u.Path == "/api/shutdown" && !a.cfg.AllowShutdown {
+	if req.Service == protocol.ServicePlugin && u.Path == "/api/shutdown" && !cfg.AllowShutdown {
 		if !strings.EqualFold(headerValue(req.Headers, "X-Relay-Confirm"), "shutdown") {
 			return "", errShutdownBlocked
 		}

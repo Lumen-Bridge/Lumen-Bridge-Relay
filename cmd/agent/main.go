@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/lumen-bridge/lumen-bridge-relay/internal/agent"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/localpanel"
 	"golang.org/x/term"
 )
 
@@ -22,6 +23,7 @@ func main() {
 	configPath := flag.String("config", "agent.json", "path to the agent configuration")
 	logLevel := flag.String("log-level", "info", "log level: debug, info, warn or error")
 	printIdentity := flag.Bool("print-identity", false, "print the E2E public key and fingerprint, then exit")
+	panelAddr := flag.String("panel", "127.0.0.1:8798", "loopback address of the local panel, or off")
 	enroll := flag.Bool("enroll", enrollCommand, "create a device on the relay and write the config")
 	relayURL := flag.String("relay", "", "relay URL for -enroll, e.g. https://lm.example.com")
 	pairingCode := flag.String("code", "", "one-time pairing code for -enroll")
@@ -95,6 +97,19 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if addr := strings.TrimSpace(*panelAddr); addr != "" && !strings.EqualFold(addr, "off") {
+		panel, err := localpanel.New(runner, *configPath, logger)
+		if err != nil {
+			logger.Error("panel error", "error", err)
+			os.Exit(1)
+		}
+		go func() {
+			if err := panel.Run(ctx, addr); err != nil {
+				logger.Error("panel stopped", "error", err)
+			}
+		}()
+	}
 
 	if err := runner.Run(ctx); err != nil {
 		logger.Error("agent stopped", "error", err)

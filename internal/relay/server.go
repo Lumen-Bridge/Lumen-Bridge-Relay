@@ -42,7 +42,7 @@ type attemptWindow struct {
 }
 
 // Version is reported by the status endpoint.
-const Version = "0.5.1"
+const Version = "0.6.0"
 
 // New builds a relay from the legacy relay.json device list. It has no panel
 // and no SQLite database; tests and existing deployments can keep using it.
@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/api/agent/enroll", s.handleEnroll)
 	mux.HandleFunc("/api/agent/shares", s.handleAgentShares)
+	mux.HandleFunc("/api/agent/access", s.handleAgentAccess)
 	mux.HandleFunc("/api/auth/login", s.handleLogin)
 	mux.HandleFunc("/api/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("/api/auth/logout", s.handleLogout)
@@ -540,11 +541,23 @@ func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many clients"})
 		return
 	}
-	ids := make([]string, 0, len(request.Clients))
-	names := make([]string, 0, len(request.Clients))
+	names, skipped, err := s.replaceDeviceShares(device, request.Clients, clientIP(r))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not update shares"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "clients": names, "skipped": skipped})
+}
+
+// replaceDeviceShares validates a client list, replaces the active shares and
+// writes audit events for every change. A name that no longer exists is
+// skipped: the agent may still have a cached list after a user was deleted.
+func (s *Server) replaceDeviceShares(device *store.Device, clients []string, ip string) ([]string, []string, error) {
+	ids := make([]string, 0, len(clients))
+	names := make([]string, 0, len(clients))
 	skipped := make([]string, 0)
 	seen := make(map[string]bool)
-	for _, name := range request.Clients {
+	for _, name := range clients {
 		name = strings.TrimSpace(name)
 		if name == "" || seen[strings.ToLower(name)] {
 			continue
@@ -552,8 +565,6 @@ func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
 		seen[strings.ToLower(name)] = true
 		client, err := s.store.UserByUsername(name)
 		if err != nil {
-			// A user may have been deleted after the agent cached the share
-			// list. Skip it instead of rejecting every other share.
 			skipped = append(skipped, name)
 			continue
 		}
@@ -565,8 +576,7 @@ func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
 	}
 	before, _ := s.store.ListDeviceShares(device.ID)
 	if err := s.store.SetDeviceShares(device.ID, ids, "agent"); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not update shares"})
-		return
+		return nil, nil, err
 	}
 	after, _ := s.store.ListDeviceShares(device.ID)
 	activeBefore := map[string]bool{}
@@ -575,18 +585,106 @@ func (s *Server) handleAgentShares(w http.ResponseWriter, r *http.Request) {
 			activeBefore[share.UserID] = true
 		}
 	}
-	activeAfter := map[string]bool{}
 	for _, share := range after {
 		if share.Active() {
-			activeAfter[share.UserID] = true
 			if !activeBefore[share.UserID] {
-				s.store.Audit(device.UserID, "device.share.add", share.Username, clientIP(r))
+				s.store.Audit(device.UserID, "device.share.add", share.Username, ip)
 			}
 		} else if activeBefore[share.UserID] {
-			s.store.Audit(device.UserID, "device.share.revoke", share.Username, clientIP(r))
+			s.store.Audit(device.UserID, "device.share.revoke", share.Username, ip)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "clients": names, "skipped": skipped})
+	return names, skipped, nil
+}
+
+type accessClient struct {
+	Username string `json:"username"`
+	Role     string `json:"role"`
+	Active   bool   `json:"active"`
+	Shared   bool   `json:"shared"`
+}
+
+type accessResponse struct {
+	OK         bool           `json:"ok"`
+	Owner      string         `json:"owner"`
+	Device     string         `json:"device"`
+	DeviceName string         `json:"device_name"`
+	Clients    []accessClient `json:"clients"`
+}
+
+// handleAgentAccess lets the local panel list relay accounts and change who
+// can use this device. It is authenticated with the device credentials the
+// agent already holds, so no relay panel password is stored on the machine.
+func (s *Server) handleAgentAccess(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	device, err := s.store.VerifyAgent(r.Header.Get("X-Device"), bearer(r.Header.Get("Authorization")))
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPut:
+		var request agentSharesRequest
+		if err := decodeJSON(r, &request, 32<<10); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if len(request.Clients) > 100 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many clients"})
+			return
+		}
+		if _, _, err := s.replaceDeviceShares(device, request.Clients, clientIP(r)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not update shares"})
+			return
+		}
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.writeAgentAccess(w, device)
+}
+
+func (s *Server) writeAgentAccess(w http.ResponseWriter, device *store.Device) {
+	users, err := s.store.ListUsers()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list users"})
+		return
+	}
+	shares, _ := s.store.ListDeviceShares(device.ID)
+	shared := make(map[string]bool, len(shares))
+	for _, share := range shares {
+		if share.Active() {
+			shared[share.UserID] = true
+		}
+	}
+	response := accessResponse{
+		OK:         true,
+		Owner:      device.Username,
+		Device:     device.ID,
+		DeviceName: device.Name,
+		Clients:    make([]accessClient, 0, len(users)),
+	}
+	for _, user := range users {
+		if user.ID == device.UserID {
+			if user.Username != "" {
+				response.Owner = user.Username
+			}
+			continue
+		}
+		response.Clients = append(response.Clients, accessClient{
+			Username: user.Username,
+			Role:     user.Role,
+			Active:   !user.Disabled,
+			Shared:   shared[user.ID],
+		})
+	}
+	slices.SortFunc(response.Clients, func(a, b accessClient) int {
+		return strings.Compare(strings.ToLower(a.Username), strings.ToLower(b.Username))
+	})
+	writeJSON(w, http.StatusOK, response)
 }
 
 // ---------------------------------------------------------------- auth API

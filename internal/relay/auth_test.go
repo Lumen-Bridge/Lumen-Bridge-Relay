@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/lumen-bridge/lumen-bridge-relay/internal/agent"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/e2e"
+	"github.com/lumen-bridge/lumen-bridge-relay/internal/protocol"
 	"github.com/lumen-bridge/lumen-bridge-relay/internal/relay"
 	"github.com/lumen-bridge/lumen-bridge-relay/internal/store"
 )
@@ -299,14 +301,26 @@ func TestStoredAgentTunnelAndProxy(t *testing.T) {
 	_ = json.Unmarshal(body, &login)
 
 	deadline := time.Now().Add(5 * time.Second)
+	key, err := e2e.ParsePublicKey(runner.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for {
-		request, _ := http.NewRequest(http.MethodGet, server.URL+"/d/"+device.ID+"/v1/models", nil)
-		request.Header.Set("X-Relay-Token", login.AccessToken)
-		response, err := client.Do(request)
-		if err == nil {
-			data, _ := io.ReadAll(response.Body)
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK && bytes.Contains(data, []byte("stored-model")) {
+		if runner.Status().Connected {
+			status, data, err := e2eCall(
+				t,
+				client,
+				server.URL,
+				device.ID,
+				login.AccessToken,
+				http.MethodGet,
+				"/v1/models",
+				nil,
+				protocol.ServiceLMStudio,
+				key,
+				nil,
+			)
+			if err == nil && status == http.StatusOK && bytes.Contains(data, []byte("stored-model")) {
 				break
 			}
 		}

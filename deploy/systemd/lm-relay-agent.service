@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/lm-relay-agent -config %h/.config/lm-computer/relay-agent.json
+ExecStart=%h/.local/bin/lm-relay-agent -config %h/.config/lm-computer/relay-agent.json -panel 127.0.0.1:8798
 Restart=always
 RestartSec=5
 # The agent only makes outbound connections; it needs no capabilities.

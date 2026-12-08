@@ -1,5 +1,9 @@
 # Enrolls the relay agent and registers it to start at user logon.
 #
+# The agent also serves a loopback-only panel at http://127.0.0.1:8798/:
+# connection status, relay accounts allowed to use this device, local models
+# and one-time enrollment. Pass -PanelAddress off to disable it.
+#
 # LM Studio itself runs in the user session, so a per-user scheduled task is
 # enough; no Windows service or administrator rights are required.
 #
@@ -38,6 +42,10 @@ param(
     [string]$LMStudioToken,
 
     [string]$TaskName = "LM Relay Agent",
+
+    [string]$PanelAddress = "127.0.0.1:8798",
+
+    [switch]$NoPanelShortcut,
 
     [switch]$SkipEnroll,
 
@@ -121,9 +129,14 @@ if (-not (Test-Path -LiteralPath $config)) {
 
 $workdir = Split-Path -Parent $agent
 
+$agentArgs = "-config `"$config`""
+if (-not [string]::IsNullOrWhiteSpace($PanelAddress)) {
+    $agentArgs += " -panel `"$PanelAddress`""
+}
+
 $action = New-ScheduledTaskAction `
     -Execute $agent `
-    -Argument "-config `"$config`"" `
+    -Argument $agentArgs `
     -WorkingDirectory $workdir
 
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -158,4 +171,13 @@ else {
     Write-Host "Installed scheduled task '$TaskName'."
 }
 Write-Host "Config: $config"
+if (-not [string]::IsNullOrWhiteSpace($PanelAddress) -and $PanelAddress -ne "off") {
+    if (-not $NoPanelShortcut) {
+        $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Lumen Bridge Panel.url"
+        "[InternetShortcut]`r`nURL=http://$PanelAddress/`r`n" |
+            Set-Content -LiteralPath $shortcut -Encoding ASCII
+        Write-Host "Panel shortcut: $shortcut"
+    }
+    Write-Host "Panel: http://$PanelAddress/ (loopback only)"
+}
 Write-Host "Check: Get-ScheduledTask -TaskName '$TaskName' | Get-ScheduledTaskInfo"

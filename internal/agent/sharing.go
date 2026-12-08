@@ -22,29 +22,28 @@ type sharingFile struct {
 // syncShares watches the LM Computer plugin's sharing file and mirrors it to
 // the relay. Only the server owner can change this local file.
 func (a *Agent) syncShares(ctx context.Context) {
-	path := strings.TrimSpace(a.cfg.SharingFile)
-	if path == "" {
-		return
-	}
-	endpoint, err := sharesEndpoint(a.cfg.RelayURL)
-	if err != nil {
-		a.log.Warn("sharing disabled", "error", err)
-		return
-	}
 	var last string
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
-		body, err := readSharingFile(path)
-		if err == nil && body != last {
-			if err := a.pushShares(ctx, endpoint, body); err != nil {
-				a.log.Warn("could not sync device shares", "error", err)
-			} else {
-				last = body
-				a.log.Info("device shares synced", "file", path)
+		cfg := a.config()
+		path := strings.TrimSpace(cfg.SharingFile)
+		if path != "" {
+			endpoint, err := sharesEndpoint(cfg.RelayURL)
+			if err != nil {
+				a.log.Warn("sharing disabled", "error", err)
+			} else if body, err := readSharingFile(path); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					a.log.Warn("could not read sharing file", "file", path, "error", err)
+				}
+			} else if body != last {
+				if err := a.pushShares(ctx, endpoint, body); err != nil {
+					a.log.Warn("could not sync device shares", "error", err)
+				} else {
+					last = body
+					a.log.Info("device shares synced", "file", path)
+				}
 			}
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			a.log.Warn("could not read sharing file", "file", path, "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -85,13 +84,14 @@ func readSharingFile(path string) (string, error) {
 }
 
 func (a *Agent) pushShares(ctx context.Context, endpoint, body string) error {
+	cfg := a.config()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader([]byte(body)))
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Device", a.cfg.DeviceID)
-	request.Header.Set("Authorization", "Bearer "+a.cfg.AgentSecret)
+	request.Header.Set("X-Device", cfg.DeviceID)
+	request.Header.Set("Authorization", "Bearer "+cfg.AgentSecret)
 	request.Header.Set("User-Agent", "lm-relay-agent/"+Version)
 	response, err := a.client.Do(request)
 	if err != nil {
