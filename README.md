@@ -169,16 +169,16 @@ Windows:
 
 ```powershell
 .\deploy\deploy-relay.ps1 `
-  -Server 87.120.165.9 `
-  -KeyPath ~\.ssh\shorkey_deploy
+  -Server relay.example.com `
+  -KeyPath ~\.ssh\deploy
 ```
 
 Linux/macOS:
 
 ```bash
 deploy/deploy-relay.sh \
-  --server 87.120.165.9 \
-  --key ~/.ssh/shorkey_deploy
+  --server relay.example.com \
+  --key ~/.ssh/deploy
 ```
 
 Полезные параметры: `--service`, `--remote-dir`, `--db`, `--backup-dir`,

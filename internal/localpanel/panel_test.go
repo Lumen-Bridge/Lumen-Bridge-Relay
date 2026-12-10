@@ -27,7 +27,7 @@ func testPanel(t *testing.T) *Server {
 	runner, err := agent.New(agent.Config{
 		RelayURL:     "ws://127.0.0.1:1/_tunnel",
 		DeviceID:     "test-device",
-		AgentSecret:  "0123456789abcdef0123456789abcdef",
+		AgentSecret:  "test-agent-secret",
 		IdentityFile: filepath.Join(t.TempDir(), "identity.json"),
 	}, logger)
 	if err != nil {

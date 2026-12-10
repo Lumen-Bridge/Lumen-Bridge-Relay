@@ -11,7 +11,7 @@ the previous binary is restored automatically.
 .\deploy-relay.ps1 -Server relay.example.com -KeyPath ~\.ssh\deploy
 
 .EXAMPLE
-.\deploy-relay.ps1 -Server 87.120.165.9 -KeyPath ~\.ssh\shorkey_deploy -SkipBuild
+.\deploy-relay.ps1 -Server relay.example.com -KeyPath ~\.ssh\deploy -SkipBuild
 #>
 [CmdletBinding()]
 param(

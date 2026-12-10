@@ -6,7 +6,7 @@ on:
       server:
         description: SSH host of the relay VPS
         required: true
-        default: 177.202.74.133
+        default: ""
         type: string
       user:
         description: SSH user

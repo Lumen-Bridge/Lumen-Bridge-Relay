@@ -1,0 +1,23 @@
+name: Commit attribution
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check author identity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Reject commits authored as the owner by another account
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_BEFORE: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: python3 tools/check_attribution.py
