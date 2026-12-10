@@ -1,0 +1,10 @@
+[extend]
+useDefault = true
+
+# The local panel test uses a deterministic fake agent secret. It is not a
+# credential and never leaves the test process.
+[[allowlists]]
+description = "local panel test fixture"
+paths = [
+  '''internal/localpanel/panel_test.go''',
+]
