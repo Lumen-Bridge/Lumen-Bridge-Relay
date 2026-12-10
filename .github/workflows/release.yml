@@ -23,6 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Check tag author
+        shell: bash
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          author="$(git log -1 --format=%ae)"
+          if [ "$author" = "Meis100n@users.noreply.github.com" ] && [ "$ACTOR" != "Meis100n" ]; then
+            echo "::error::Tag author is Meis100n but the release was started by $ACTOR. Run tools/setup_git_identity.sh on the machine that creates the tag."
+            exit 1
+          fi
 
       - uses: actions/setup-go@v5
         with:
