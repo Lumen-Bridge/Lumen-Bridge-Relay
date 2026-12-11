@@ -1,0 +1,58 @@
+name: Probe relay port
+
+on:
+  workflow_dispatch:
+    inputs:
+      port:
+        description: TCP port to add to the relay nginx server block
+        required: true
+        default: "8443"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install SSH key
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if [ -z "$SSH_KEY" ] || [ -z "$HOST" ]; then
+            echo "VPS_SSH_KEY or VPS_HOST is not configured" >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Add listener and test locally
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          PORT: ${{ inputs.port }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new "root@$HOST" "bash -s -- '$PORT'" <<'REMOTE'
+          set -euo pipefail
+          port="$1"
+          conf="$(grep -rl 'server_name ai-colib.shorkey.ru' /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | head -1)"
+          test -n "$conf"
+          stamp="$(date -u +%Y%m%d-%H%M%S)"
+          cp "$conf" "/root/nginx-port-$stamp.conf"
+          if ! grep -qE "^[[:space:]]*listen[[:space:]]+$port([[:space:]]|;)" "$conf"; then
+            sed -i "0,/^[[:space:]]*listen 443 ssl;/s//    listen 443 ssl;\n    listen $port ssl;/" "$conf"
+          fi
+          nginx -t
+          systemctl reload nginx
+          if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then
+            ufw allow "$port/tcp" >/dev/null
+          fi
+          echo "listener:"
+          ss -lnt | grep ":$port" || true
+          echo "local TLS:"
+          curl -sk --max-time 10 --resolve "ai-colib.shorkey.ru:$port:127.0.0.1" "https://ai-colib.shorkey.ru:$port/healthz"
+          echo
+          REMOTE
