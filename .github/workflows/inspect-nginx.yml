@@ -22,4 +22,4 @@ jobs:
         env:
           HOST: ${{ secrets.VPS_HOST }}
         run: |
-          timeout 25 ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new "root@$HOST" 'conf=$(grep -rl "server_name ai-colib.shorkey.ru" /etc/nginx/sites-enabled /etc/nginx/conf.d | head -1); echo CONF=$conf; grep -n "server_name\|listen" "$conf"; echo ===ACTIVE; nginx -T 2>/dev/null | grep -n "listen" | head -20; echo ===STATUS; systemctl is-active nginx' 2>&1
+          timeout 25 ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new "root@$HOST" 'echo ===SS; ss -lnt | grep -E ":443|:8443|:9443"; echo ===UFW; ufw status verbose 2>&1 | head -20; echo ===LOCAL; curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:9443/ 2>&1; conf=$(grep -rl "server_name ai-colib.shorkey.ru" /etc/nginx/sites-enabled /etc/nginx/conf.d | head -1); echo CONF=$conf; grep -n "server_name\|listen" "$conf"; echo ===ACTIVE; nginx -T 2>/dev/null | grep -n "listen" | head -20; echo ===STATUS; systemctl is-active nginx' 2>&1
