@@ -1,0 +1,25 @@
+name: Inspect nginx relay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install SSH key
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+      - name: Read config
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          timeout 25 ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new "root@$HOST" 'conf=$(grep -rl "server_name ai-colib.shorkey.ru" /etc/nginx/sites-enabled /etc/nginx/conf.d | head -1); echo CONF=$conf; grep -n "server_name\|listen" "$conf"; echo ===ACTIVE; nginx -T 2>/dev/null | grep -n "listen" | head -20; echo ===STATUS; systemctl is-active nginx' 2>&1
