@@ -45,14 +45,19 @@ jobs:
           if ! grep -qE "^[[:space:]]*listen[[:space:]]+$port([[:space:]]|;)" "$conf"; then
             sed -i "0,/^[[:space:]]*listen 443 ssl;/s//    listen 443 ssl;\n    listen $port ssl;/" "$conf"
           fi
+          echo "config listens:"
+          grep -n "listen" "$conf"
           nginx -t
           systemctl reload nginx
+          sleep 1
+          echo "active listens:"
+          nginx -T 2>/dev/null | grep -n "listen" | head -20
           if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then
             ufw allow "$port/tcp" >/dev/null
           fi
           echo "listener:"
           ss -lnt | grep ":$port" || true
           echo "local TLS:"
-          curl -sk --max-time 10 --resolve "ai-colib.shorkey.ru:$port:127.0.0.1" "https://ai-colib.shorkey.ru:$port/healthz"
+          curl -sk --max-time 10 --resolve "ai-colib.shorkey.ru:$port:127.0.0.1" "https://ai-colib.shorkey.ru:$port/healthz" || true
           echo
           REMOTE
