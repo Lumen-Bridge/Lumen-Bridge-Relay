@@ -4,8 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       server:
-        description: SSH host of the relay VPS
-        required: true
+        description: >-
+          SSH host of the relay VPS. Leave empty to use the VPS_HOST secret;
+          a value typed here is visible in the public run log.
+        required: false
         default: ""
         type: string
       user:
@@ -66,7 +68,7 @@ jobs:
 
       - name: Build and deploy
         env:
-          LM_RELAY_SERVER: ${{ inputs.server }}
+          LM_RELAY_SERVER: ${{ inputs.server || secrets.VPS_HOST }}
           LM_RELAY_USER: ${{ inputs.user }}
           LM_RELAY_PORT: ${{ inputs.port }}
           LM_RELAY_KEY: ~/.ssh/deploy_key
